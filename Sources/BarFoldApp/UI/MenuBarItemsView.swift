@@ -154,19 +154,22 @@ final class MenuBarItemsModel: ObservableObject {
 
 struct MenuBarItemsView: View {
     let actions: SettingsActions
+    @ObservedObject var settings: SettingsStore
 
     @StateObject private var model: MenuBarItemsModel
     @State private var collapsed = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(actions: SettingsActions) {
+    init(actions: SettingsActions, settings: SettingsStore) {
         self.actions = actions
+        self.settings = settings
         _model = StateObject(wrappedValue: MenuBarItemsModel(actions: actions))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            panelCard
             if !model.trusted {
                 permissionCard
             } else {
@@ -202,6 +205,39 @@ struct MenuBarItemsView: View {
     }
 
     // MARK: - Permission
+
+    private var panelCard: some View {
+        SettingsCard(
+            L10n.t("刘海下方图标面板", "Panel below the notch"),
+            icon: "menubar.rectangle"
+        ) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: $settings.panelEnabled) {
+                    Text(L10n.t("显示隐藏图标面板", "Show hidden icon panel"))
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+                Text(L10n.t(
+                    "开启后，只在鼠标停在菜单栏右侧空白处触发展开时、于该屏菜单栏下方出现；点击或热键展开不显示。默认关闭。",
+                    "When enabled, it appears below the menu bar only after hovering the empty right side of the menu bar on that screen. Click or hotkey expansion does not show it. Off by default."
+                ))
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                Label(
+                    actions.itemsTrusted()
+                        ? L10n.t("面板读取使用辅助功能；折叠、悬停和热键仍然零权限。", "The panel uses Accessibility for reading; folding, hover and the hotkey remain permission-free.")
+                        : L10n.t("需要辅助功能才能读取隐藏图标；未授权时不会显示面板。", "Accessibility is required to read hidden icons; the panel stays hidden without it."),
+                    systemImage: actions.itemsTrusted() ? "checkmark.circle" : "hand.raised"
+                )
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
 
     private var permissionCard: some View {
         SettingsCard(L10n.t("图标管理需要辅助功能", "Icon management needs Accessibility"), icon: "hand.raised") {

@@ -36,7 +36,9 @@ public struct MenuBarItemSnapshot: Codable, Sendable, Equatable, Identifiable {
     public var title: String
     public var detail: String
     public var kind: MenuBarItemKind
-    /// Screen x of the item's left edge, in global top-left coordinates.
+    /// Display-relative x from the catalog, used for grouping and order. Panel
+    /// code that needs screen/notch frames uses its own app-private global x map
+    /// instead of reinterpreting this value.
     public var x: Double
     /// Screen y of the item's top edge, in global top-left coordinates.
     public var y: Double

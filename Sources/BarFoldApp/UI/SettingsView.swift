@@ -233,7 +233,7 @@ struct SettingsView: View {
         case .general:
             general
         case .menuBar:
-            MenuBarItemsView(actions: actions)
+            MenuBarItemsView(actions: actions, settings: settings)
         case .interaction:
             interaction
         case .diagnostics:

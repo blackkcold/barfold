@@ -32,6 +32,7 @@ final class SettingsStore: ObservableObject {
         static let hotkey = "barfold.hotkey"
         static let showNewIconHint = "barfold.showNewIconHint"
         static let autoHideNewItems = "barfold.autoHideNewItems"
+        static let panelEnabled = "barfold.panelEnabled"
         static let hasCompletedOnboarding = "barfold.hasCompletedOnboarding"
         static let updateAutomatically = "barfold.updateAutomatically"
         static let engineOverride = "barfold.engineOverride"
@@ -68,6 +69,12 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(autoHideNewItems, forKey: Keys.autoHideNewItems) }
     }
 
+    /// Opt-in notch panel. Default false: the core app remains zero-permission
+    /// unless the user explicitly enables this.
+    @Published var panelEnabled: Bool {
+        didSet { defaults.set(panelEnabled, forKey: Keys.panelEnabled) }
+    }
+
     @Published var hasCompletedOnboarding: Bool {
         didSet { defaults.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding) }
     }
@@ -96,6 +103,7 @@ final class SettingsStore: ObservableObject {
         self.collapseDelay = defaults.object(forKey: Keys.collapseDelay) as? Double ?? 0.6
         self.showNewIconHint = defaults.object(forKey: Keys.showNewIconHint) as? Bool ?? true
         self.autoHideNewItems = defaults.object(forKey: Keys.autoHideNewItems) as? Bool ?? true
+        self.panelEnabled = defaults.object(forKey: Keys.panelEnabled) as? Bool ?? false
         self.hasCompletedOnboarding = defaults.object(forKey: Keys.hasCompletedOnboarding) as? Bool ?? false
         self.updateAutomatically = defaults.object(forKey: Keys.updateAutomatically) as? Bool ?? true
         self.engineOverride = defaults.string(forKey: Keys.engineOverride) ?? "auto"
@@ -130,6 +138,7 @@ final class SettingsStore: ObservableObject {
             "hotkeyModifiers": hotkey.map { .number(Double($0.modifiers)) } ?? .null,
             "showNewIconHint": .bool(showNewIconHint),
             "autoHideNewItems": .bool(autoHideNewItems),
+            "panelEnabled": .bool(panelEnabled),
             "hasCompletedOnboarding": .bool(hasCompletedOnboarding),
             "updateAutomatically": .bool(updateAutomatically),
             "engineOverride": .string(engineOverride),
@@ -191,6 +200,10 @@ final class SettingsStore: ObservableObject {
             case "autoHideNewItems":
                 guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
                 if autoHideNewItems != newValue { autoHideNewItems = newValue; changed.append(key) }
+
+            case "panelEnabled":
+                guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
+                if panelEnabled != newValue { panelEnabled = newValue; changed.append(key) }
 
             case "hasCompletedOnboarding":
                 guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }

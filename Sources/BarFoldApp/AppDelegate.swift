@@ -1,5 +1,6 @@
 import AppKit
 import BarFoldProtocol
+import Combine
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -17,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotkeyError: String?
     private var updateController: UpdateController!
     private var launchStabilizer: LaunchStabilizer?
+    private var notchPanel: NotchPanelCoordinator!
+    private var panelSettingCancellable: AnyCancellable?
     private var lockDescriptor: Int32 = -1
     private var safeMode = false
     private let startedAt = Date()
@@ -63,6 +66,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         statusItems = StatusItemController(capability: capability, testMode: testMode)
+        notchPanel = NotchPanelCoordinator(
+            settings: settings,
+            statusItems: statusItems,
+            eventLog: eventLog
+        )
+        panelSettingCancellable = settings.$panelEnabled
+            .dropFirst()
+            .sink { [weak self] enabled in
+                guard !enabled else { return }
+                self?.notchPanel?.close(reason: "disable")
+            }
         // Apply the expanded geometry immediately. A separator left visible at
         // launch would keep its ~24 pt hole until the first toggle.
         if !(settings.hasCompletedOnboarding && settings.lastCollapsed && !safeMode) {
@@ -104,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         autoCollapse = AutoCollapseController(settings: settings)
         autoCollapse.isCollapsed = { [weak self] in self?.statusItems.isCollapsed ?? true }
         autoCollapse.isEnabled = { [weak self] in !(self?.safeMode ?? true) }
+        autoCollapse.isHeld = { [weak self] in self?.notchPanel?.isVisible ?? false }
         autoCollapse.onCollapse = { [weak self] in
             self?.setCollapsed(true, reason: "auto")
         }
@@ -266,6 +281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         NSLog("BarFold: willTerminate")
         launchStabilizer?.cancel()
+        notchPanel?.close(reason: "quit")
         hoverMonitor?.stop()
         autoCollapse?.stop()
         hotkeyManager?.unregister()
@@ -293,6 +309,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        if collapsed {
+            notchPanel?.close(reason: "collapse")
+        }
+
         if ["click", "menu", "cli", "safe-mode"].contains(reason) {
             launchStabilizer?.cancel()
         }
@@ -313,6 +333,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             writeState()
             eventLog.log(collapsed ? "collapse" : "expand", ["reason": .string(reason)])
             NotificationCenter.default.post(name: .barFoldStateDidChange, object: nil)
+
+            if !collapsed {
+                notchPanel?.presentAfterExpansion(reason: reason)
+            }
 
             if collapsed {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -351,6 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .joined(separator: "; ")
         engineDegradedReason = message
         eventLog.log("engine_degraded", ["message": .string(message)])
+        notchPanel?.close(reason: "engine")
         try? statusItems.engine.expand()
         statusItems.refreshIcon()
         settings.lastCollapsed = false
@@ -400,6 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func screenParametersChanged() {
         guard let statusItems, statusItems.engine.isAvailable else { return }
+        notchPanel?.close(reason: "screen")
         let wasCollapsed = statusItems.isCollapsed
         if wasCollapsed {
             try? statusItems.engine.expand()
@@ -418,6 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func workspaceWillSleep() {
+        notchPanel?.close(reason: "sleep")
         if statusItems.isCollapsed {
             setCollapsed(false, reason: "sleep")
         }
@@ -447,6 +474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func toggleSafeMode() {
         safeMode.toggle()
         if safeMode {
+            notchPanel?.close(reason: "safe-mode")
             setCollapsed(false, reason: "safe-mode")
         }
         eventLog.log("safe_mode", ["enabled": .bool(safeMode)])
