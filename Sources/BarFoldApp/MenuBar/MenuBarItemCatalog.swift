@@ -6,6 +6,9 @@ import BarFoldProtocol
 struct MenuBarCatalogScan: Sendable {
     var axTrusted: Bool
     var items: [MenuBarItemSnapshot]
+    /// Raw AX global x per stable item id. Kept out of the public Codable
+    /// snapshot so old serialized snapshots keep decoding.
+    var globalXByID: [String: Double]
     var arrowMinX: Double?
     var collapsed: Bool
     var scannedApps: Int
@@ -56,6 +59,7 @@ final class MenuBarItemCatalog: @unchecked Sendable {
             return MenuBarCatalogScan(
                 axTrusted: false,
                 items: [],
+                globalXByID: [:],
                 arrowMinX: arrowRelativeX,
                 collapsed: collapsed,
                 scannedApps: 0,
@@ -113,6 +117,7 @@ final class MenuBarItemCatalog: @unchecked Sendable {
         // ones that carry an accessibility identifier, or `n:` ids would shift
         // whenever a system extra appears or disappears.
         var counters: [String: Int] = [:]
+        var globalXByID: [String: Double] = [:]
         var items: [MenuBarItemSnapshot] = []
         items.reserveCapacity(raw.count)
         for entry in raw {
@@ -123,6 +128,7 @@ final class MenuBarItemCatalog: @unchecked Sendable {
                 identifier: entry.identifier,
                 ordinal: ordinal
             )
+            globalXByID[id] = Double(entry.frame.minX)
             let observed: MenuBarItemGroup? = {
                 guard let arrowRelativeX else { return nil }
                 return MenuBarItemIdentity.classify(x: entry.relativeX, arrowMinX: arrowRelativeX)
@@ -147,6 +153,7 @@ final class MenuBarItemCatalog: @unchecked Sendable {
         return MenuBarCatalogScan(
             axTrusted: true,
             items: items,
+            globalXByID: globalXByID,
             arrowMinX: arrowRelativeX,
             collapsed: collapsed,
             scannedApps: apps.count,
@@ -155,6 +162,58 @@ final class MenuBarItemCatalog: @unchecked Sendable {
     }
 
     // MARK: - Accessibility plumbing
+
+    /// Resolves exactly one AX element for a stable item id.
+    ///
+    /// This is a second read-only walk of the same extras trees. Duplicate ids,
+    /// a missing element, or a system-owned item return nil so callers never act
+    /// on a guess.
+    func element(for id: String) -> AXUIElement? {
+        guard AXIsProcessTrusted() else { return nil }
+        // `scan` sorts by relative x before numbering `::n:` ids, while this
+        // walk follows the process/children order. Ordinal ids therefore cannot
+        // be matched safely; refuse them rather than acting on a guess.
+        guard !MenuBarItemIdentity.isOrdinalID(id) else { return nil }
+        let ownPID = getpid()
+        var counters: [String: Int] = [:]
+        var found: AXUIElement?
+
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            guard $0.processIdentifier != ownPID,
+                  $0.activationPolicy != .prohibited,
+                  let url = $0.bundleURL else { return false }
+            let path = url.path
+            if path.hasSuffix(".xpc") { return false }
+            if path.contains(".app/Contents/") { return false }
+            return true
+        }
+
+        for app in apps {
+            let pid = app.processIdentifier
+            guard app.bundleIdentifier != Self.systemBundleID else { continue }
+            let (extras, _) = extrasMenuBar(for: pid)
+            guard let extras else { continue }
+            let bundleID = app.bundleIdentifier ?? "pid:\(pid)"
+
+            for element in children(of: extras) {
+                guard Self.string(element, kAXRoleAttribute) == (kAXMenuBarItemRole as String),
+                      let frame = Self.frame(of: element),
+                      frame.width > 2, frame.height > 2 else { continue }
+                let ordinal = counters[bundleID, default: 0]
+                counters[bundleID] = ordinal + 1
+                let candidate = MenuBarItemIdentity.make(
+                    bundleID: bundleID,
+                    identifier: Self.string(element, kAXIdentifierAttribute),
+                    ordinal: ordinal
+                )
+                guard candidate == id else { continue }
+                if found != nil { return nil }
+                found = element
+            }
+        }
+
+        return found
+    }
 
     private struct RawItem {
         var pid: pid_t

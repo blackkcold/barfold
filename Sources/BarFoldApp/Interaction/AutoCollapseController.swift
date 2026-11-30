@@ -11,6 +11,7 @@ final class AutoCollapseController {
 
     var isCollapsed: () -> Bool = { false }
     var isEnabled: () -> Bool = { true }
+    var isHeld: () -> Bool = { false }
     var onCollapse: (() -> Void)?
 
     init(settings: SettingsStore) {
@@ -57,6 +58,10 @@ final class AutoCollapseController {
     }
 
     private func tick() {
+        guard !isHeld() else {
+            machine.reset()
+            return
+        }
         guard isArmed, isEnabled(), settings.autoCollapseEnabled, !isCollapsed() else {
             machine.reset()
             return
