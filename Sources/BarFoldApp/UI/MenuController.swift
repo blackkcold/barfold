@@ -13,6 +13,14 @@ final class MenuController: NSObject {
     var onCheckForUpdates: () -> Void = {}
     var onAbout: () -> Void = {}
     var onQuit: () -> Void = {}
+    var newItemHintCount: () -> Int = { 0 }
+    var newItemHintTitles: () -> [String] = { [] }
+    var onMoveNewItems: () -> Void = {}
+    var onDismissNewItems: () -> Void = {}
+
+    /// True while the status menu is tracking. Moves re-check this before they
+    /// synthesize a drag, so a menu and a drag can never overlap.
+    private(set) var isMenuOpen = false
 
     init(settings: SettingsStore) {
         self.settings = settings
@@ -22,6 +30,8 @@ final class MenuController: NSObject {
     func show(from item: NSStatusItem) {
         guard let button = item.button else { return }
         let menu = buildMenu()
+        isMenuOpen = true
+        defer { isMenuOpen = false }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
     }
 
@@ -51,6 +61,56 @@ final class MenuController: NSObject {
         toggle.target = self
         toggle.isEnabled = engineAvailable()
         menu.addItem(toggle)
+
+        if settings.showNewIconHint {
+            let count = newItemHintCount()
+            if count > 0 {
+                let hint = NSMenuItem(
+                    title: L10n.t("新图标（\(count) 个未隐藏）", "New icons (\(count) not hidden)"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                hint.toolTip = L10n.t(
+                    "只会提示，不会自动移动；点一次才把新图标移入隐藏组。",
+                    "This only hints; nothing moves until you choose it once."
+                )
+                let submenu = NSMenu(title: hint.title)
+                let titles = newItemHintTitles()
+                if !titles.isEmpty {
+                    let names = NSMenuItem(
+                        title: titles.prefix(5).joined(separator: L10n.t("、", ", ")),
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    names.isEnabled = false
+                    submenu.addItem(names)
+                }
+                let move = NSMenuItem(
+                    title: L10n.t("移入隐藏组（短暂接管鼠标）", "Move to hidden group (pointer briefly taken over)"),
+                    action: #selector(moveNewItems),
+                    keyEquivalent: ""
+                )
+                move.target = self
+                move.toolTip = L10n.t(
+                    "只移动这些新图标；移动结束后光标回到原位，失败会说明原因。",
+                    "Moves only these new icons; the pointer returns afterwards and failures explain why."
+                )
+                submenu.addItem(move)
+                let dismiss = NSMenuItem(
+                    title: L10n.t("暂时忽略", "Ignore for now"),
+                    action: #selector(dismissNewItems),
+                    keyEquivalent: ""
+                )
+                dismiss.target = self
+                dismiss.toolTip = L10n.t(
+                    "保留图标原样，不再为它们提示，直到它们重新出现。",
+                    "Leaves the icons alone and stops hinting until they appear again."
+                )
+                submenu.addItem(dismiss)
+                hint.submenu = submenu
+                menu.addItem(hint)
+            }
+        }
 
         menu.addItem(.separator())
 
@@ -105,6 +165,8 @@ final class MenuController: NSObject {
     }
 
     @objc private func toggleAction() { onToggle() }
+    @objc private func moveNewItems() { onMoveNewItems() }
+    @objc private func dismissNewItems() { onDismissNewItems() }
     @objc private func toggleHover() { settings.hoverEnabled.toggle() }
     @objc private func toggleAutoCollapse() { settings.autoCollapseEnabled.toggle() }
     @objc private func openSettings() { onOpenSettings() }

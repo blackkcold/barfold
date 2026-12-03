@@ -6,13 +6,31 @@ import BarFoldProtocol
 struct MenuBarCatalogScan: Sendable {
     var axTrusted: Bool
     var items: [MenuBarItemSnapshot]
-    /// Raw AX global x per stable item id. Kept out of the public Codable
-    /// snapshot so old serialized snapshots keep decoding.
+    /// Raw AX global frame per item, aligned by index with `items`. An array is
+    /// required because two items can produce the same id (duplicate AX
+    /// identifiers), and a dictionary keyed by id would overwrite one of them.
+    var globalFrames: [CGRect]
+    /// Raw AX global x per stable item id. Kept for the explicit move geometry
+    /// and out of the public Codable snapshot so old snapshots keep decoding.
     var globalXByID: [String: Double]
     var arrowMinX: Double?
     var collapsed: Bool
     var scannedApps: Int
     var durationMs: Double
+}
+
+/// Identity of one target re-read from the accessibility tree immediately
+/// before an action. Compared with the panel scan to detect a target that moved
+/// or was replaced between display and click.
+struct MenuBarTargetIdentity: Sendable, Equatable {
+    var bundleID: String
+    var identifier: String
+    var frame: CGRect
+}
+
+enum MenuBarTargetResolution {
+    case resolved(AXUIElement, MenuBarTargetIdentity)
+    case blocked(String)
 }
 
 /// Enumerates menu bar extras through the Accessibility API.
@@ -59,6 +77,7 @@ final class MenuBarItemCatalog: @unchecked Sendable {
             return MenuBarCatalogScan(
                 axTrusted: false,
                 items: [],
+                globalFrames: [],
                 globalXByID: [:],
                 arrowMinX: arrowRelativeX,
                 collapsed: collapsed,
@@ -117,9 +136,11 @@ final class MenuBarItemCatalog: @unchecked Sendable {
         // ones that carry an accessibility identifier, or `n:` ids would shift
         // whenever a system extra appears or disappears.
         var counters: [String: Int] = [:]
+        var globalFrames: [CGRect] = []
         var globalXByID: [String: Double] = [:]
         var items: [MenuBarItemSnapshot] = []
         items.reserveCapacity(raw.count)
+        globalFrames.reserveCapacity(raw.count)
         for entry in raw {
             let ordinal = counters[entry.bundleID, default: 0]
             counters[entry.bundleID] = ordinal + 1
@@ -128,6 +149,7 @@ final class MenuBarItemCatalog: @unchecked Sendable {
                 identifier: entry.identifier,
                 ordinal: ordinal
             )
+            globalFrames.append(entry.frame)
             globalXByID[id] = Double(entry.frame.minX)
             let observed: MenuBarItemGroup? = {
                 guard let arrowRelativeX else { return nil }
@@ -153,6 +175,7 @@ final class MenuBarItemCatalog: @unchecked Sendable {
         return MenuBarCatalogScan(
             axTrusted: true,
             items: items,
+            globalFrames: globalFrames,
             globalXByID: globalXByID,
             arrowMinX: arrowRelativeX,
             collapsed: collapsed,
@@ -163,21 +186,28 @@ final class MenuBarItemCatalog: @unchecked Sendable {
 
     // MARK: - Accessibility plumbing
 
-    /// Resolves exactly one AX element for a stable item id.
+    /// Re-reads the extras trees and re-finds the one real item the panel
+    /// showed, using a fingerprint instead of an id string.
     ///
-    /// This is a second read-only walk of the same extras trees. Duplicate ids,
-    /// a missing element, or a system-owned item return nil so callers never act
-    /// on a guess.
-    func element(for id: String) -> AXUIElement? {
-        guard AXIsProcessTrusted() else { return nil }
-        // `scan` sorts by relative x before numbering `::n:` ids, while this
-        // walk follows the process/children order. Ordinal ids therefore cannot
-        // be matched safely; refuse them rather than acting on a guess.
-        guard !MenuBarItemIdentity.isOrdinalID(id) else { return nil }
-        let ownPID = getpid()
-        var counters: [String: Int] = [:]
-        var found: AXUIElement?
+    /// Ordinal ids and missing accessibility identifiers are no longer a
+    /// reason to refuse: most app extras never expose an identifier. The
+    /// bundle plus the stored global frame is the identity; text fields only
+    /// add evidence when both sides carry one.
+    ///
+    /// Fails closed: zero or several matching candidates never resolve. This
+    /// is a read-only walk; it does not move anything.
+    func resolveTarget(
+        for fingerprint: MenuBarItemFingerprint,
+        tolerance: CGFloat = 2
+    ) -> MenuBarTargetResolution {
+        guard AXIsProcessTrusted() else {
+            return .blocked(L10n.t(
+                "辅助功能权限不可用，未执行",
+                "Accessibility is unavailable; not executed"
+            ))
+        }
 
+        let ownPID = getpid()
         let apps = NSWorkspace.shared.runningApplications.filter {
             guard $0.processIdentifier != ownPID,
                   $0.activationPolicy != .prohibited,
@@ -188,8 +218,12 @@ final class MenuBarItemCatalog: @unchecked Sendable {
             return true
         }
 
+        var candidates: [MenuBarItemFingerprint] = []
+        var elements: [AXUIElement] = []
         for app in apps {
             let pid = app.processIdentifier
+            // System extras belong to Control Center and are never shown as
+            // actionable panel rows; skipping them also avoids its slow host.
             guard app.bundleIdentifier != Self.systemBundleID else { continue }
             let (extras, _) = extrasMenuBar(for: pid)
             guard let extras else { continue }
@@ -199,20 +233,47 @@ final class MenuBarItemCatalog: @unchecked Sendable {
                 guard Self.string(element, kAXRoleAttribute) == (kAXMenuBarItemRole as String),
                       let frame = Self.frame(of: element),
                       frame.width > 2, frame.height > 2 else { continue }
-                let ordinal = counters[bundleID, default: 0]
-                counters[bundleID] = ordinal + 1
-                let candidate = MenuBarItemIdentity.make(
+                candidates.append(MenuBarItemFingerprint(
                     bundleID: bundleID,
-                    identifier: Self.string(element, kAXIdentifierAttribute),
-                    ordinal: ordinal
-                )
-                guard candidate == id else { continue }
-                if found != nil { return nil }
-                found = element
+                    frame: frame,
+                    title: Self.string(element, kAXTitleAttribute),
+                    detail: Self.string(element, kAXDescriptionAttribute),
+                    // Normalize the same way the scan built the snapshot id,
+                    // so a multi-line identifier still compares equal.
+                    identifier: MenuBarItemIdentity.sanitize(
+                        Self.string(element, kAXIdentifierAttribute)
+                    )
+                ))
+                elements.append(element)
             }
         }
 
-        return found
+        switch MenuBarTargetMatcher.match(
+            snapshot: fingerprint,
+            candidates: candidates,
+            tolerance: tolerance
+        ) {
+        case .unique(let index):
+            let candidate = candidates[index]
+            return .resolved(
+                elements[index],
+                MenuBarTargetIdentity(
+                    bundleID: candidate.bundleID,
+                    identifier: candidate.identifier,
+                    frame: candidate.frame
+                )
+            )
+        case .ambiguous:
+            return .blocked(L10n.t(
+                "同一 App 有多个无法区分的图标，未执行",
+                "This app has multiple indistinguishable icons; not executed"
+            ))
+        case .none:
+            return .blocked(L10n.t(
+                "图标位置已变化，请重新打开面板",
+                "The icon moved; reopen the panel"
+            ))
+        }
     }
 
     private struct RawItem {

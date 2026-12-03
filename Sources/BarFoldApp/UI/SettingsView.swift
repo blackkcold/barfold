@@ -73,6 +73,7 @@ struct SettingsActions {
     var currentMoveJob: () -> MenuBarMoveJob?
     var canUndoItems: () -> Bool
     var openAccessibilitySettings: () -> Void
+    var panelStatus: () -> JSONValue?
 }
 
 struct SettingsView: View {
@@ -300,8 +301,8 @@ struct SettingsView: View {
                     Image(systemName: "info.circle.fill")
                         .foregroundStyle(BarFoldTheme.accent)
                     Text(L10n.t(
-                        "新安装的 App 图标会出现在箭头左侧。点击箭头即可看到；也可以关闭这条提示。",
-                        "Newly installed apps appear left of the arrow. Click the arrow to reveal them; you can turn this hint off."
+                        "新图标只会在箭头菜单提示，点一次才移动，不会自动接管鼠标。",
+                        "New icons are only hinted in the arrow menu; nothing moves until you choose it once, and the pointer is never taken over automatically."
                     ))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)

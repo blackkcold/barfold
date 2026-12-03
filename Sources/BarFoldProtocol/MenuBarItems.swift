@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Which side of BarFold's divider a menu bar item belongs to.
@@ -119,6 +120,16 @@ public enum MenuBarItemIdentity {
         id.components(separatedBy: separator).first
     }
 
+    /// The accessibility identifier embedded in an id made by `make`, or an
+    /// empty string for ordinal ids and ids without an identifier.
+    ///
+    /// This is display/identity data only. It is never used to re-find an
+    /// element: many app extras have no identifier at all.
+    public static func identifier(from id: String) -> String {
+        guard let range = id.range(of: "\(separator)id:") else { return "" }
+        return String(id[range.upperBound...])
+    }
+
     /// Whether `id` is an ordinal-based fallback rather than an accessibility
     /// identifier. Fallback ids are the ones that can shift when an app restarts.
     public static func isOrdinalID(_ id: String) -> Bool {
@@ -132,6 +143,93 @@ public enum MenuBarItemIdentity {
     /// useless here: it spans every display, so its right edge sits far off-screen.
     public static func classify(x: Double, arrowMinX: Double) -> MenuBarItemGroup {
         x + 0.5 < arrowMinX ? .hidden : .visible
+    }
+}
+
+/// Everything observed about one extra at panel-scan time, used to find the
+/// same real status item again right before an action.
+///
+/// AX identifiers are absent for most third-party extras, so identity cannot
+/// depend on them. The bundle plus the global frame is the stable part; the
+/// text fields and identifier only add certainty when both sides actually
+/// carry a value.
+public struct MenuBarItemFingerprint: Equatable, Sendable {
+    public var bundleID: String
+    public var frame: CGRect
+    public var title: String
+    public var detail: String
+    public var identifier: String
+
+    public init(
+        bundleID: String,
+        frame: CGRect,
+        title: String = "",
+        detail: String = "",
+        identifier: String = ""
+    ) {
+        self.bundleID = bundleID
+        self.frame = frame
+        self.title = title
+        self.detail = detail
+        self.identifier = identifier
+    }
+}
+
+public enum MenuBarTargetMatch: Equatable, Sendable {
+    case unique(Int)
+    case ambiguous
+    case none
+}
+
+/// Re-finds one real menu bar item by fingerprint.
+///
+/// Fails closed: a candidate must belong to the same bundle, sit at the same
+/// global frame within `tolerance`, and agree on every non-empty text field.
+/// Exactly one candidate is actionable; zero or several are not.
+public enum MenuBarTargetMatcher {
+    public static func match(
+        snapshot: MenuBarItemFingerprint,
+        candidates: [MenuBarItemFingerprint],
+        tolerance: CGFloat = 2
+    ) -> MenuBarTargetMatch {
+        let limit = max(0, tolerance)
+        let indices = candidates.indices.filter { index in
+            matches(snapshot, candidates[index], tolerance: limit)
+        }
+        switch indices.count {
+        case 0: return .none
+        case 1: return .unique(indices[0])
+        default: return .ambiguous
+        }
+    }
+
+    private static func matches(
+        _ snapshot: MenuBarItemFingerprint,
+        _ candidate: MenuBarItemFingerprint,
+        tolerance: CGFloat
+    ) -> Bool {
+        guard snapshot.bundleID == candidate.bundleID else { return false }
+        guard abs(snapshot.frame.minX - candidate.frame.minX) <= tolerance,
+              abs(snapshot.frame.minY - candidate.frame.minY) <= tolerance,
+              abs(snapshot.frame.width - candidate.frame.width) <= tolerance else {
+            return false
+        }
+        if snapshot.frame.height > 0, candidate.frame.height > 0,
+           abs(snapshot.frame.height - candidate.frame.height) > tolerance {
+            return false
+        }
+        return textMatches(snapshot.title, candidate.title)
+            && textMatches(snapshot.detail, candidate.detail)
+            && textMatches(snapshot.identifier, candidate.identifier)
+    }
+
+    /// An empty side carries no evidence, so it must not reject the candidate.
+    /// Only two non-empty values are required to agree.
+    private static func textMatches(_ lhs: String, _ rhs: String) -> Bool {
+        let left = lhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        let right = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !left.isEmpty, !right.isEmpty else { return true }
+        return left == right
     }
 }
 
@@ -358,22 +456,33 @@ public enum MenuBarDragGeometry {
         index: Int,
         items: [MenuBarItemSnapshot],
         arrow: Rect,
-        separator: Rect
+        separator: Rect,
+        globalXByID: [String: Double] = [:]
     ) -> MenuBarDragPlan {
         let centerY = arrow.y + arrow.height / 2
-        let source = Point(x: item.x + item.width / 2, y: centerY)
+
+        // `item.x` is display-relative so the same bar can be compared across
+        // mirrored displays. CGEvent and the arrow frame are global, so a
+        // secondary display would otherwise have the pointer dragged toward the
+        // primary screen. Fall back to the relative value when the scan has no
+        // global x for an item.
+        func globalX(_ candidate: MenuBarItemSnapshot) -> Double {
+            globalXByID[candidate.id] ?? candidate.x
+        }
+
+        let source = Point(x: globalX(item) + item.width / 2, y: centerY)
 
         // Raw snapshots carry a placeholder group for app items, so the live side
         // of the arrow has to be derived from geometry. Using the placeholder
         // silently turned every "insert at index N" into "insert at the edge".
         func side(_ candidate: MenuBarItemSnapshot) -> MenuBarItemGroup {
             candidate.observedGroup
-                ?? MenuBarItemIdentity.classify(x: candidate.x, arrowMinX: arrow.x)
+                ?? MenuBarItemIdentity.classify(x: globalX(candidate), arrowMinX: arrow.x)
         }
 
         let targets = items
             .filter { $0.isManaged && $0.id != item.id && side($0) == group }
-            .sorted { $0.x < $1.x }
+            .sorted { globalX($0) < globalX($1) }
         let slot = max(0, min(index, targets.count))
         let destinationX: Double
 
@@ -385,9 +494,9 @@ public enum MenuBarDragGeometry {
                 destinationX = arrow.x + arrow.width + inset
             } else if slot >= targets.count {
                 let last = targets[targets.count - 1]
-                destinationX = last.x + last.width + inset
+                destinationX = globalX(last) + last.width + inset
             } else {
-                destinationX = targets[slot].x + 2
+                destinationX = globalX(targets[slot]) + 2
             }
         case .hidden:
             // The hidden group ends at the separator; the arrow itself is never a
@@ -395,9 +504,9 @@ public enum MenuBarDragGeometry {
             if targets.isEmpty || slot >= targets.count {
                 destinationX = separator.x - inset
             } else if slot == 0 {
-                destinationX = targets[0].x - inset
+                destinationX = globalX(targets[0]) - inset
             } else {
-                destinationX = targets[slot].x + 2
+                destinationX = globalX(targets[slot]) + 2
             }
         }
 

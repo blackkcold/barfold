@@ -15,6 +15,7 @@ final class ProbeService {
     var hotkeyError: () -> String? = { nil }
     var loginItemStatus: () -> JSONValue? = { nil }
     var updateStatus: () -> JSONValue? = { nil }
+    var panelDiagnostics: () -> JSONValue? = { nil }
 
     init(
         statusItems: StatusItemController,
@@ -156,6 +157,37 @@ final class ProbeService {
 
         add("accessibility", "pass", "no Accessibility, Screen Recording or Input Monitoring permission requested")
         add("notifications", "pass", "no notification permission requested")
+
+        if let panel = panelDiagnostics() {
+            let enabled = panel["enabled"]?.boolValue ?? false
+            let axTrusted = panel["axTrusted"]?.boolValue ?? false
+            let notchScreens = panel["notchScreenCount"]?.intValue ?? 0
+            var status = "pass"
+            var detail = "disabled (default)"
+            if enabled {
+                if notchScreens == 0 {
+                    status = "warn"
+                    detail = "enabled; no notched screen detected"
+                } else if !axTrusted {
+                    status = "warn"
+                    detail = "enabled; Accessibility not granted, panel cannot read hidden icons"
+                } else {
+                    detail = "enabled; no attempt yet"
+                }
+                if let last = panel["last"], !last.isNull {
+                    let outcome = last["outcome"]?.stringValue ?? "unknown"
+                    let items = last["itemCount"]?.intValue ?? 0
+                    let elapsed = last["elapsedMs"]?.intValue ?? 0
+                    detail += "; last=\(outcome) items=\(items) elapsed=\(elapsed)ms"
+                    if ["empty", "timedOut", "failed", "permissionDenied"].contains(outcome) {
+                        status = "warn"
+                    }
+                }
+            }
+            add("panel", status, detail)
+        } else {
+            add("panel", "pass", "disabled (default)")
+        }
 
         return .object([
             "ok": .bool(!checks.contains { check in

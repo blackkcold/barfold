@@ -141,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         probe.hotkeyError = { [weak self] in self?.hotkeyError }
         probe.loginItemStatus = { [weak self] in self?.loginItemManager.status().json }
         probe.updateStatus = { [weak self] in self?.updateController.status }
+        probe.panelDiagnostics = { [weak self] in self?.notchPanel?.diagnosticJSON() }
 
         router = CommandRouter(
             settings: settings,
@@ -159,6 +160,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toggle(reason: reason)
         }
         router.onQuit = { NSApp.terminate(nil) }
+        router.isSafeMode = { [weak self] in self?.safeMode ?? true }
+        router.isMenuOpen = { [weak self] in self?.menuController?.isMenuOpen ?? false }
+        notchPanel.openAccessibilitySettings = { [weak self] in
+            self?.router.openAccessibilitySettings()
+        }
         router.onOpenSettings = { [weak self] tab in
             let resolved = SettingsTab(rawValue: tab ?? "") ?? .general
             self?.openSettings(tab: resolved)
@@ -469,6 +475,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuController.onCheckForUpdates = { [weak self] in self?.showUpdates() }
         menuController.onAbout = { [weak self] in self?.openSettings(tab: .about) }
         menuController.onQuit = { NSApp.terminate(nil) }
+        menuController.newItemHintCount = { [weak self] in self?.router.pendingNewItemCount ?? 0 }
+        menuController.newItemHintTitles = { [weak self] in self?.router.pendingNewItemTitles ?? [] }
+        menuController.onMoveNewItems = { [weak self] in
+            guard let self else { return }
+            if self.router.movePendingNewItems(menuInitiated: true) == nil {
+                self.eventLog.log("new_item_move_refused")
+            }
+        }
+        menuController.onDismissNewItems = { [weak self] in
+            self?.router.dismissPendingNewItems()
+        }
     }
 
     private func toggleSafeMode() {
@@ -527,7 +544,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             undoItems: { [weak self] in self?.router.undoItems() != nil },
             currentMoveJob: { [weak self] in self?.router.currentMoveJob },
             canUndoItems: { [weak self] in self?.router.canUndoItems ?? false },
-            openAccessibilitySettings: { [weak self] in self?.router.openAccessibilitySettings() }
+            openAccessibilitySettings: { [weak self] in self?.router.openAccessibilitySettings() },
+            panelStatus: { [weak self] in self?.notchPanel?.diagnosticJSON() }
         )
     }
 

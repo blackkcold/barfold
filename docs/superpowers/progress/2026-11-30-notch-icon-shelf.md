@@ -3,9 +3,9 @@
 - 日期：2026-11-30
 - 分支：`openchamber/notch-icon-shelf`
 - 基线：BarFold 0.2.1
-- 当前阶段：**P3 代码完成；仅编译通过，运行时未验证**
+- 当前阶段：**P0/P1 诊断与 UX、超时/滚动/权限撤销修复完成并编译通过；e2e 与真机交互未验证**
 - 设计：`docs/superpowers/specs/2026-11-30-notch-icon-shelf-design.md`
-- 计划：`docs/superpowers/plans/2026-11-30-notch-icon-shelf.md`
+- 计划：`docs/superpowers/plans/2026-11-30-notch-icon-shelf.md`；本轮计划 `docs/superpowers/plans/2026-11-30-notch-panel-ux-diagnostics.md`
 
 ---
 
@@ -452,6 +452,81 @@ build_exit=0
 - 启动：`open` 退出码 0；新实例 PID 15001，路径 `/Applications/BarFold.app/Contents/MacOS/BarFold`；`permissions status` 退出码 0，`axTrusted=true`；`collapsed=false`。
 - 未修改 TCC/设置/panelEnabled；未运行 e2e/tests/GUI/AX 按压。真实交互仍未验证。
 
+### 0.22 阶段 P0 准入：诊断（2026-11-30）
+
+- 依据：`docs/superpowers/plans/2026-11-30-notch-panel-ux-diagnostics.md`。修正后的计划允许面板在 `hover`、点击箭头 `click`、`hotkey` 三种主动展开后显示；排除 CLI、设置页、启动恢复、菜单展开和 `hover-simulate`。本阶段只做诊断，不改显示行为。
+- 允许修改文件：新建 `Sources/BarFoldApp/Panel/NotchPanelDiagnostics.swift`；修改 `NotchPanelCoordinator.swift`、`NotchPanelController.swift`、`MenuBar/ProbeService.swift`、`AppDelegate.swift`、本进度文档。
+- 步骤：定义诊断/加载结果类型 → 控制器上报 ready/empty/permissionDenied/timedOut/failed → 协调器记录跳过原因与事件 → `doctor` 增加 `panel` 检查 → 必要编译。
+- 验证：只运行 `swift build -c debug`；不运行 e2e、App、CLI、GUI、AX、真机实验、`swift test`。用户限制下不新增/不运行单测，因此 TDD 的 RED/GREEN 测试阶段无法执行；本阶段以编译和代码路径核对为准，运行时仍为 `unverified`。
+- 事件日志不写图标标题、App 名、AX identifier 或原始 JSON；`panel` 检查不得让 `doctor.ok` 变红。
+
+### 0.23 阶段 P0 结果（2026-11-30）
+
+- 新增 `NotchPanelDiagnostics.swift`：`NotchPanelDiagnostic`（outcome/at/itemCount/elapsedMs/axTrusted/menuOpen/detail）与 `NotchPanelLoadOutcome`；JSON 只含计数、布尔与原因。
+- `NotchPanelController` 在 ready/empty/permissionDenied/failed/3s timeout 时只上报一次结果；指针离开/关闭不上报，避免把取消写成失败。P0 不改变窗口行为。
+- `NotchPanelCoordinator` 在面板关闭时不写 `last`，由顶层 `enabled=false` 表示；启用后记录 notUserExpansion/collapsed/noToggle/noNotchScreen/permissionDenied/menuOpen 等原因；事件 `panel_attempt` / `panel_result` 不含标题/ID；`diagnosticJSON()` 暴露 enabled/axTrusted/notchScreenCount/otherManagers/last。
+- `ProbeService.doctorData()` 新增 `panel` 检查：关闭时 pass、无刘海/未授权/空/超时/失败为 warn，永不 fail。
+- 必要编译：`swift build -c debug`，退出码 `0`；输出仅既有 `activateIgnoringOtherApps` 弃用警告，无 error。
+- `not-run`：e2e、App、CLI、GUI、AX、真机、`swift test`。真机 `doctor` 输出、真实超时/空项/权限切换仍 `unverified`。
+
+### 0.24 阶段 P1 准入：面板 UX（2026-11-30）
+
+- 依据修正后的计划：面板在 `hover`、点击箭头 `click`、`hotkey` 三种用户主动展开后显示；排除 CLI、设置页、启动恢复、`menu` 展开和 `hover-simulate`。不改变自动收回武装规则。
+- 允许修改文件：`Panel/NotchPanelModel.swift`、`NotchPanelView.swift`、`NotchPanelController.swift`、`NotchPanelCoordinator.swift`、`NotchPanelActionService.swift`、`NotchPanelDiagnostics.swift`、`NotchScreenReader.swift`、`UI/MenuBarItemsView.swift`、`UI/SettingsView.swift`、`AppDelegate.swift`、`README.md`、`CHANGELOG.md`、本进度文档。
+- 步骤：身份/重复项区分 → 状态与可读错误 → 关闭/键盘/VoiceOver/滚动/菜单互斥 → 设置状态行与触发文案 → 必要编译。空结果沿用既有约束：不建窗，加载壳已出现也直接关闭；空项只在 doctor/设置状态可见。
+- 布局：caption 改为 11pt，tile 64×58、图标 28×28；面板高度按状态 112/148/168pt 并顶边锚定，不再用 112pt 裁切 caption。浅/深色沿用现有 material，不新增动画；减少动态下无额外动效。
+- 动作：`AXUIElementPerformAction` 返回成功只算 `.sent`，不以菜单层 101 作为目标菜单成功的充分证据；最多一次、不重试、串行、关闭时作废迟到回调。保留离屏/刘海/ordinal/重复身份拒绝。
+- 验证：只运行 `swift build -c debug`；不运行 e2e、App、CLI、GUI、AX、真机实验、`swift test`。e2e 的退出当前 App/覆盖 release 副作用留给主代理授权处理。用户限制下不新增/不运行单测，TDD 的 RED/GREEN 测试阶段无法执行；以编译与代码路径核对为准，运行时仍 `unverified`。
+
+### 0.25 阶段 P1 结果（2026-11-30）
+
+- 触发：`NotchPanelCoordinator.allowedTriggers = ["hover", "click", "hotkey"]`；CLI/设置/启动恢复/`menu`/`hover-simulate` 被记录为 `notUserExpansion` 且不显示。未改 `AutoCollapseController.arm()`。
+- 身份：`NotchPanelItem` 区分 `sourceID`（AX 动作）与 `id`（displayID）；重复 source ID 不再被静默丢弃，全部显示为不可用；同 App 多项用 `bundleOrdinal`/caption 区分；动作层拒绝重复身份并使用 `sourceID`。
+- 状态/错误：权限、3s 超时、读取失败显示可读状态面板；权限状态提供“打开系统设置”，超时/失败提供一次手动重试；空结果仍不建窗，加载壳已出现也直接关闭。关闭按钮、Esc、失焦、指针离开、菜单互斥与生命周期关闭保留。
+- 布局/可访问性：caption 11pt、tile 64×58、图标 28×28；loading 112pt、ready 148pt、状态 168pt，窗口顶边固定；增加滚动指示/左右按钮、焦点/方向键/滚动跟随、VoiceOver 标签与不可用原因。
+- 动作：`AXUIElementPerformAction` 成功只返回 `.sent`，不等待/不轮询菜单层 101，不重试；`isPerformingAction` + `actionToken` 串行并作废关闭后的迟到回调；失败/阻塞保留可读消息。离屏/刘海/ordinal/重复身份拒绝未放宽。
+- 必要编译（最后一轮为本地化、168pt 状态高度、ready 上报与菜单取消修正后）：`swift build -c debug`，退出码 `0`；仅既有 `activateIgnoringOtherApps` 弃用警告，无 error。
+- `not-run`：e2e（`not-run: 由主代理处理退出当前 App/覆盖 release 的副作用授权`）、App、CLI、GUI、AX、真机、`swift test`。
+- 仍 `unverified`：hover/click/hotkey 真机触发、面板实际位置/高度、焦点与 Esc、VoiceOver、滚动与鼠标滚轮、菜单互斥、多屏/全屏、AX 动作结果、浅/深色与减少动态真机表现。不能声称面板体验已通过。
+
+### 0.26 阶段 P2 记录：刘海/离屏真机证据（未执行）
+
+- 本阶段只记录协议，不改产品代码，不删除/放宽任何守卫。
+- 待验证问题：U1 刘海遮挡/离屏项 AX 是否返回且稳定；U2 屏内隐藏项 AX 动作是否有效及菜单位置；U3 离屏项动作是否可达；U4 真实像素是否可得（不申请屏幕录制）；U5 刘海几何/锚点；U6 非激活面板 Esc/失焦/点击穿透。
+- 纪律：只记录计数、布尔、frame、退出码、时间戳；不记录标题/App 名/AX identifier/原始 JSON；不移动真实图标、不写 `AXPosition`、不 warp 光标、不合成点击、不自动重试。
+- 菜单层 101 只作观察，不作为目标菜单成功的充分证据；“菜单跟踪导致失败”仍是未证实假说。
+- 状态：U1–U6 全部 `unverified`；没有原始记录，不声称任何刘海/离屏读取或操作可行。执行需要 GUI/AX/真实实例的单独授权，本轮未获授权，未执行。
+- `not-run`：e2e、App、GUI、AX、真机实验、截图、`swift test`。
+
+### 0.27 阶段 P3 记录：临时移动/光标位移（不实现）
+
+- 决策：本轮不实现临时移动真实图标、合成 ⌘-拖拽、写 `AXPosition`、移动/抢走用户指针、申请屏幕录制、或 macOS 27 私有/未验证引擎绕过。没有相应代码改动。
+- 原因：这些操作需要另行用户同意，且会改变用户布局/指针/权限边界；不能以删除 `isUnderNotch`/`isOnScreen`/ordinal/duplicate 守卫来替代验证。
+- 未来前置条件（仅记录）：单独同意、独立设计与计划、快照与失败回滚、只在用户显式操作后执行、不重排已有图标、不改状态项顺序/预置位置、不新增未批准权限、真机验证与可读失败原因。
+- `not-run`：构建、e2e、真机；本阶段无代码可编译。
+
+### 0.28 阶段 P1 修复准入：超时/滚动/权限撤销（2026-11-30）
+
+- 代码事实（只读复核）：
+  - `NotchPanelController.startReveal`（`NotchPanelController.swift:317-326`）在 150ms 调 `showWindow(height:)`；`showWindow`（`:158-166`）立即取消 `loadDeadlineTimer` 并把 `isLoading=false`。加载壳出现后慢扫描的 3 秒 deadline 失效，`isActive` 也不再因 pending 保持 hold。
+  - `NotchPanelView.scroll`（`NotchPanelView.swift:138-147`）只遍历 `availableItems`，所有行不可操作时左右按钮没有目标；`model.items.count > 9`（`:101`）是固定阈值，窄屏溢出时可能不显示控件；控件叠在 ScrollView 上还可能遮挡边缘瓦片。
+  - `NotchPanelModel.load`（`NotchPanelModel.swift:116-120`）只在加载开始时检查 `AXIsProcessTrusted()`；面板已显示后撤销授权，旧行仍显示为可操作。`NotchPanelActionService` 虽在动作前再次检查，但 UI 不会转权限说明。
+- 允许修改：`Panel/NotchPanelController.swift`、`NotchPanelView.swift`、`NotchPanelModel.swift`、本进度文档。必要时仅在这些文件内调整；不改离屏/刘海/ordinal/重复身份守卫，不新增权限/依赖/CLI。
+- 修复步骤：
+  1. 拆分“加载壳显示”和“终态显示”：壳显示保留 `isLoading`、deadline、token、pendingAnchor 与 auto-collapse hold；ready/empty/permissionDenied/timedOut/failed/关闭才释放定时器并结束 pending。检查 pointer tick 与 retry，迟到结果不得复活。
+  2. 滚动目标改为全部 `model.items`（含仅展示行）；用真实内容/视口宽度判断溢出，控件放在 footer 而不是覆盖瓦片；键盘焦点仍只落在可操作项。
+  3. 在已有 0.25s pointer timer 上低成本检查 AX 信任；撤销后作废 load/action token、清空旧行、转权限说明或关闭；不主动请求权限，不发送未授权动作。
+- 验证：只运行 `swift build -c debug` 与 `git diff --check`；e2e `not-run`（用户明确暂时跳过，副作用留给主代理）；不运行 App/CLI/GUI/AX/真机/`swift test`。TDD 测试阶段因用户限制不执行，以编译与代码路径核对为准；运行时仍 `unverified`。
+
+### 0.29 阶段 P1 修复结果（2026-11-30）
+
+- **超时/加载壳**：`showWindow` 增加 `terminal` 参数；150ms 只显示 loading 壳，保留 `isLoading`、3s deadline、load token、`pendingAnchor` 与 auto-collapse hold；只有 ready/empty/permissionDenied/timedOut/failed/关闭才 terminal 释放定时器。`cancelPendingLoad` 在壳已存在时改为关闭，避免留下无 deadline 的孤儿 loading 窗；retry 重新开始 deadline，迟到扫描仍被 `loadToken` 拦截；壳/重试期间指针在面板内也视为停留，不会因鼠标移到 Retry 按钮而取消加载。
+- **滚动**：`scroll` 目标改为全部 `model.items`（含仅展示行）；改用 `PanelViewportWidthKey`/`PanelContentWidthKey` 测量真实内容与视口宽度判断溢出，不再用固定 `>9`。左右按钮移到 footer，不覆盖瓦片；仅 `ready && hasOverflow` 时显示，带 VoiceOver label。键盘焦点/方向键仍只遍历 `availableItems`，不可操作行可滚动查看但不可激活。
+- **权限撤销**：`NotchPanelModel.setPermissionDenied()` 递增 load token、清空旧行并转权限态；`tickPointer` 在已有 0.25s timer 上检查 `AXIsProcessTrusted()`，撤销时作废 action token、停止 pending 动作、转权限说明或关闭；`activate` 与 `NotchPanelActionService` 在动作执行前再次检查，但不调用授权请求接口。
+- 必要编译：`swift build -c debug` 退出码 `0`；只有既有 `activateIgnoringOtherApps` 弃用警告，无 error。`git diff --check` 退出码 `0`。
+- `not-run`：e2e（用户明确暂时跳过，`not-run`；退出当前 App/覆盖 release 的副作用留给主代理）、App、CLI、GUI、AX、真机、`swift test`。
+- 仍 `unverified`：loading 壳与 3s 超时的真实时序、滚动溢出测量在窄屏/多屏的实际表现、footer 按钮鼠标/VoiceOver 可达性、权限撤销瞬间的 UI 切换与动作竞态、面板位置/高度、焦点/Esc、多屏/全屏、AX 动作结果。未声称真机通过。
+
 ---
 
 ## 1. 本次修订改了什么
@@ -535,3 +610,663 @@ build_exit=0
 - 面板可见时与自动收回、菜单层的时序。
 
 除已注明的一次 AX 读取外，其余为 `unverified`；没有证据前不写成“应该可以”。
+
+### 0.30 阶段 P1（网格）准入：紧凑多行网格（2026-11-30）
+
+- 依据：`docs/superpowers/plans/2026-11-30-notch-panel-grid-menu.md` §6；用户本轮补充口径：单元约 32–36pt、图标约 18–22pt，常规全显，严格无滚动/无分页，极端高度写明未显示数量，空间不足时布局不得强行至少一行造成越界。
+- 允许修改：新建 `Sources/BarFoldApp/Panel/NotchPanelGridLayout.swift`；修改 `Panel/NotchScreenReader.swift`、`Panel/NotchPanelView.swift`、`Panel/NotchPanelController.swift`、`Panel/NotchPanelCoordinator.swift`、`UI/MenuBarItemsView.swift`、本进度文档；同步修改计划中与用户口径冲突的 P1 数值段落。
+- 明确不改：`AGENTS.md`、`README.md`、`CHANGELOG.md`、`Package.swift`、`ControlProtocol.swift`、`BarFoldCLI/`、`scripts/`、`Tests/`、菜单/动作/身份逻辑文件；不新增第四种触发、CLI/协议字段、设置 key、TCC 权限或依赖；不移动图标、不写 `AXPosition`、不写 `layout.json`、不启动 App、不操作 GUI。
+- 实现口径：单元 34×34、图标 20、间距 4、内边距 8、footer 18；列由可用宽度算，行由可用高度算；容量不足显示“还有 N 个未显示”；容量为 0 时不建网格、不强行一行；名称只在 hover/键盘聚焦时于单行 footer 出现，不常驻 caption；瓦片继续是 App 替代图，footer 常驻“App 替代图”。
+- 键盘/无障碍：四向键按网格移动、边界停住不循环；Return 触发聚焦的可操作项，Space 由 `Button` 原生处理；Esc 继续由 `NotchPanelWindow.cancelOperation`；不可用项可聚焦、无 button trait、读出原因；同一 App 多图标在 label 中带序号。
+- 权限、自动收回、身份/离屏/刘海/ordinal/重复守卫保持不变；点击外部关闭沿用现有 resign-key/指针离开路径，不新增全局事件监听或权限。
+- 验收层级：L0 `swift build -c debug` + `git diff --check` + `rg` 静态核对；L4 真机网格/焦点/VoiceOver 为 `unverified`；e2e `not-run`（退出当前 App/覆盖 release 的副作用未获授权）。
+- 旧计划中的 52/44/40 三档单元、`nameStripHeight` 常驻名称栏与 112/148/168 固定高度，在本轮按用户口径作废，计划文字同步修订。
+
+### 0.31 阶段 P1（网格）结果（2026-11-30）
+
+**改动文件（本阶段）**
+
+- 新增 `Sources/BarFoldApp/Panel/NotchPanelGridLayout.swift`：纯几何；34×34 单元、20pt 图标、4pt 间距、8pt 内边距、18pt footer；最多 10 列；列/行/容量/未显示数量/面板尺寸全部由可用宽高计算，容量为 0 时不建网格、不强行一行。
+- 修改 `Sources/BarFoldApp/Panel/NotchScreenReader.swift`：新增 `NotchPanelGeometry`、`availableContentSize(for:on:)`、`panelFrame(for:contentSize:)`；面板顶边固定在菜单栏下 4pt，左右/底部夹在屏幕与可用区域内，不覆盖菜单栏。
+- 修改 `Sources/BarFoldApp/Panel/NotchPanelView.swift`：删除 `ScrollView`/`ScrollViewReader`/滚动按钮/常驻 caption/大瓦片；改为固定多行 `LazyVGrid`；名称只在 hover/键盘聚焦时显示在单行 footer；焦点描边；四向键按网格移动并停住；Return 触发、Space 走 `Button` 原生；不可用项可聚焦并读出原因；footer 常驻“App 替代图”和未显示数量。
+- 修改 `Sources/BarFoldApp/Panel/NotchPanelController.swift`：`present` 改收 `NotchPanelGeometry`；加载 240×56、状态 340×148、ready 按 `layout.panelSize` 设帧；窗口已存在时更新 frame 与 `rootView`；不再使用固定 112/148/168pt。
+- 修改 `Sources/BarFoldApp/Panel/NotchPanelCoordinator.swift`：构造并传入 `NotchPanelGeometry`，不再传固定 anchor。
+- 修改 `Sources/BarFoldApp/UI/MenuBarItemsView.swift`：面板设置文案改为“多行网格、无滚动/分页、名称悬停/聚焦显示、空间不足写明未显示数量”。
+- 修改计划 `docs/superpowers/plans/2026-11-30-notch-panel-grid-menu.md`：把 52/44/40 三档大单元、`nameStripHeight`、112/148/168 固定高度改为 34/20 紧凑口径；补 `maxColumns = 10`、`minimumPanelWidth = 160`；P2 代理菜单改为“方向已批准、证据门禁与 README/AGENTS 修订仍由主代理执行”，本阶段不实现。
+- 修改本进度文档：追加准入 0.30 与本结果 0.31。
+
+**关键实现与边界**
+
+- 触发集合仍为 `hover`/`click`/`hotkey`；未加第四种入口、CLI、协议字段或设置 key。
+- 权限、自动收回 hold、离屏/刘海/ordinal/重复身份守卫未改动；`NotchPanelActionService` 未改；不移动图标、不写 `AXPosition`、不写 `layout.json`、不申请屏幕录制/输入监控。
+- 点击外部关闭沿用现有 resign-key 与指针离开 2s 路径，未新增全局事件监听（全局监听会引入新权限路径）。
+- 面板宽度按实际列数收缩（少量图标时约 160–200pt），常规 14 个图标约 10 列 2 行、宽约 392pt；不是 52×52 大卡片。
+- 极端高度：`rows = 0` 时 `capacity = 0`，视图显示“空间不足，还有 N 个未显示”，面板高度不超过可用高度。
+
+**实际命令与原始结果**
+
+```text
+$ swift build -c debug
+[3/6] Compiling BarFold NotchPanelView.swift
+[4/6] Emitting module BarFold
+[4/7] Write Objects.LinkFileList
+[5/7] Linking BarFold
+[6/7] Applying BarFold
+Build complete! (2.17s)
+build_exit=0
+```
+
+- 首次全量编译（本阶段代码后）另有一条由本阶段引入的 “initialization of immutable value 'notch' was never used” 警告，已删除该变量后复编；本阶段改动的文件此后都成功编译，最后一次编译无新增 error/警告。既有 `AppDelegate.swift:707 activateIgnoringOtherApps` 弃用警告仍在（非本阶段引入）。
+
+```text
+$ git diff --check
+diff_check_exit=0
+
+$ grep -nE "ScrollView|ScrollViewReader|scrollTo|scrollButton|chevron\.left|chevron\.right|Paging|pageCount" Sources/BarFoldApp/Panel/NotchPanelView.swift
+（无匹配）
+scroll_grep_exit=1
+
+$ grep -rnE "AXPosition|CGEvent|CGDisplayStream|CGWindowListCreateImage|NSAppleScript" Sources/BarFoldApp/Panel Sources/BarFoldApp/MenuBar
+NotchPanelActionService.swift:102  kAXPositionAttribute（既有只读）
+MenuBarItemMover.swift:40/48/154/155（既有合成拖拽实现）
+MenuBarItemCatalog.swift:280（既有只读坐标读取）
+forbidden_grep_exit=0
+```
+
+- 本机没有 `rg`，计划中的 `rg` 检查用 `grep -nE` 等价执行并记录退出码。
+- 本阶段未运行：`swift test`、`scripts/e2e.sh`、App/CLI、GUI、AX 真机、截图、基线/专项评测、独立评审、提交。TDD 的 RED/GREEN 因用户明确“不跑测试”而未执行；本轮只以编译与静态检查为准。
+
+**仍未验证（unverified）**
+
+- 真机面板的实际列/行、宽度/高度、全部图标是否可见；14 项与更多项的视觉密度。
+- 极端高度/极窄宽度下“还有 N 个未显示”的可见性与裁切。
+- hover/键盘聚焦名称、`.help` 提示、焦点描边的实际表现。
+- 四向键边界、Return/Space、Esc、点击外部关闭的真实窗口行为。
+- VoiceOver 对同 App 多图标的序号、不可用原因、焦点移动的读法。
+- 浅色/深色、降低动态、多屏/全屏、换屏/睡眠时序。
+- 面板与菜单层/自动收回的时序。
+- P2 原生菜单是否出现在图标旁、能否关闭：无新证据，未实现；不能声明已完成。
+
+### 0.32 阶段 P3 准入：身份、权限与不可用降级（2026-11-30）
+
+- 依据：`docs/superpowers/plans/2026-11-30-notch-panel-grid-menu.md` 第 7 节。P1 已在现有工作区完成（未提交），本阶段只在其上追加，不回退 P1 的网格/名称栏/焦点改动。
+- **目标**：把“能不能操作”从静态布尔改为带原因的能力判断；动作前重验目标身份和权限；不可用项可见、可读、不可误点；不删除离屏/刘海/ordinal/重复身份守卫。
+- **允许修改文件**：`Sources/BarFoldApp/Panel/NotchPanelModel.swift`、`Sources/BarFoldApp/Panel/NotchPanelActionService.swift`、`Sources/BarFoldApp/MenuBar/MenuBarItemCatalog.swift`、`Sources/BarFoldApp/Panel/NotchPanelView.swift`、`Sources/BarFoldApp/Panel/NotchPanelController.swift`、本进度文档；计划文档只改 P3/P2 冲突处的范围文字。
+- **接口**：`NotchPanelCapability`（`supported` / `unverified(reason)` / `blocked(reason)`）、`NotchPanelItem.capability`、`MenuBarTargetIdentity`、`MenuBarItemCatalog.resolveTarget(for:tolerance:)`。不新增权限、CLI、协议字段、设置 key、状态项、依赖。
+- **已有保护的复用（只读核对）**：
+  - `MenuBarItemCatalog.element(for:)` 已拒绝 `::n:` ordinal，并要求 AX 第二次遍历中唯一匹配；重复/缺失都返回 nil。
+  - `NotchPanelActionService` 已在动作前检查 `AXIsProcessTrusted()`、离屏、刘海、重复 ID、已打开菜单、ordinal，并在执行前再次检查权限；不合成鼠标、不重试。
+  - `NotchPanelController.tickPointer` 已在 0.25s 定时器上检查权限撤销，作废 load/action token、清空旧行并转 `permissionDenied`；`activate` 前再检查一次。
+  - 缺口只有一项：解析到元素后没有比对“该元素是否仍属于同一 bundle、位置/宽度是否仍与扫描时一致”。本阶段只补这一处身份重验，不重复建层。
+- **范围修订（对原计划）**：原计划 P3.1 把“在屏、非刘海、稳定且唯一”直接标为 `.supported`，P3.2 仍会发送一次 `AXPress`/`AXShowMenu`。该发送会把目标菜单开在原生菜单栏位置，用户已明确禁止“自动在顶部菜单栏打开”，且当前没有“菜单出现在面板图标旁”的任何证据。因此本阶段修订为：
+  - 上述合格项保留 `.supported` 仅表示“身份与屏幕守卫通过、允许进入动作前的身份重验”，**不等于**已证明能在图标旁打开；
+  - `NotchPanelActionService` 不再读取 `AXActionNames`、不再调用 `AXUIElementPerformAction`，不再有 `.sent` 分支；
+  - 每次用户点击只在身份重验通过后返回明确的“图标旁打开未验证，本次未执行，也不会退回顶部菜单栏”提示；
+  - 离屏/刘海项为 `.unverified(真实原因)`，重复/无稳定 ID 为 `.blocked(真实原因)`，均不可点；
+  - P2 取得真机证据后，才允许把对应类别提升并重新接入一次动作；本阶段不实现 P2。
+- **验收层级**：L0 编译 + `git diff --check` + 禁令静态检查；L4 真机权限撤销、身份变化、不可用项读法均 `unverified`。
+- **e2e 决策**：`not-run`。原因沿用 11.3：会退出当前 App、覆盖 release 产物、短暂改变菜单栏状态；留给主代理授权。
+- **不做的**：P2 真机试验、GUI/AX 真机、自动输入、申请授权、`swift test`、e2e、启动 App/CLI、改 AGENTS/README、提交、移动图标、写 `AXPosition`、合成点击、录屏。
+- **验证诚实性**：用户限制不跑测试，TDD 的 RED/GREEN 无法执行；以编译、静态检查和代码路径核对为准，运行时能力仍为 `unverified`。
+
+### 0.33 阶段 P3 结果（2026-11-30）
+
+**已实现**
+
+- **能力模型**（`NotchPanelModel.swift`）：新增 `NotchPanelCapability`（`supported` / `unverified(reason)` / `blocked(reason)`）；`NotchPanelItem.capability` 成为 `isAvailable`/`unavailableReason` 的唯一来源，旧的字段判断移入 `evaluate`，没有删除守卫。原因顺序：重复 ID → 无稳定 ID → 屏幕外 → 刘海遮挡。
+- **能力矩阵**：
+  - 在屏、非刘海、稳定、唯一 → `.supported`；只表示身份/屏幕守卫通过、可进入动作前身份重验，**不表示**已证明能在图标旁打开。
+  - 屏幕外 / 刘海遮挡 → `.unverified(真实原因)`，保留展示、可聚焦、不可点。
+  - 重复 / 无稳定 ID → `.blocked(真实原因)`，不可点。
+  - 权限撤销 → 模型 `permissionDenied` + 清空旧行（复用 0.29 的 `setPermissionDenied`），不逐行存权限原因。
+- **身份重验**（`MenuBarItemCatalog.swift`）：`element(for:)` 的唯一步骤抽为 `resolveElement`；新增只读 `resolveTarget(for:tolerance:)`，在返回前比较 `bundleID`，并把当前 frame 的 `minX/width` 与扫描时的 `globalX/width` 比较（容差 2pt）；ordinal、0/多个匹配继续拒绝。`MenuBarTargetIdentity` 带 `sourceID/bundleID/identifier/frame`。没有新增字段到 `MenuBarItemSnapshot`。
+- **动作路径**（`NotchPanelActionService.swift`）：保留权限、离屏、刘海、重复、ordinal、菜单已打开的守卫；在动作前调用 `resolveTarget` 并再次校验当前屏幕/刘海；**删除** `AXActionNames` 读取与 `AXUIElementPerformAction` 发送，删除 `.sent` 分支。合格项最终返回 `.unsupported("尚未证明菜单会出现在图标旁；本次未执行，也不会退回顶部菜单栏打开")`，不会再在原生顶部位置打开目标。
+- **界面**（`NotchPanelView.swift` / `NotchPanelController.swift`）：ready footer 常驻“App 替代图 · 图标旁打开未验证”，保留替代图标注；不可用项继续显示斜线/锁/重复标记并在 help/VoiceOver 读出原因；Controller 的提示改为“正在确认目标…”，只处理 `.unsupported` / `.blocked`。
+- **权限撤销**：沿用 `tickPointer` 的 0.25s 检查（作废 load/action token、清空旧行、转权限态）与 `activate` 前检查；本阶段只把扫描完成时的权限复核加进模型，避免“扫描返回可信、完成时已撤销”仍显示旧行。
+
+**实际命令与原始结果**
+
+```text
+$ swift build -c debug
+[3/10] Compiling BarFold NotchPanelController.swift
+...
+[11/14] Compiling BarFold AppDelegate.swift
+（仅既有 AppDelegate.swift:707 activateIgnoringOtherApps 弃用警告）
+[14/15] Applying BarFold
+Build complete! (3.63s)
+build_exit=0
+
+（注释措辞调整后复编）
+$ swift build -c debug
+[3/6] Emitting module BarFold
+[4/6] Compiling BarFold NotchPanelActionService.swift
+Build complete! (0.97s)
+build_exit=0
+
+$ git diff --check
+diff_check_exit=0
+
+$ grep -rnE "AXUIElementPerformAction|AXActionNames|AXPress|AXShowMenu|CGEvent|CGDisplayStream|CGWindowListCreateImage|NSAppleScript|AXPosition" Sources/BarFoldApp/Panel Sources/BarFoldApp/MenuBar
+MenuBarItemMover.swift:40（既有注释）
+MenuBarItemMover.swift:48/154/155（既有合成拖拽实现，非本阶段）
+MenuBarItemCatalog.swift:350（既有只读坐标读取）
+forbidden_grep_exit=0
+```
+
+- 本机没有 `rg`，上述检查用 `grep -nE` 等价执行。
+- 面板/新动作路径已无 `AXUIElementPerformAction`、`AXActionNames`、`AXPress`、`AXShowMenu`；命中的 `CGEvent` 只在既有 `MenuBarItemMover`（图标拖拽功能），不是本阶段新增。
+- 本阶段未运行：`swift test`、`scripts/e2e.sh`、App/CLI、GUI、AX 真机、截图、基线/专项评测、独立评审、提交。TDD 的 RED/GREEN 因用户限制未执行。
+
+**仍不能操作的目标（P3 结束时的真实状态）**
+
+1. 所有“图标旁菜单”都不可操作：无 P2 真机证据，点击合格项只得到“未执行/不会退回顶部菜单栏”的提示。
+2. 屏幕外隐藏项：`.unverified`，展示但不可点；未证明菜单会出现在可交互位置。
+3. 刘海遮挡项：`.unverified`，展示但不可点；未证明菜单会出现在可交互位置。
+4. 重复 AX 标识项：`.blocked`，展示但不可点；无法唯一确认目标。
+5. `::n:` ordinal 项：`.blocked`，展示但不可点；AX 二次遍历顺序与扫描排序不一致，拒绝猜目标。
+6. 权限撤销后的旧行：直接清空转权限说明；不发送任何未授权动作。
+7. 目标在扫描后移动、换 bundle 或消失：`resolveTarget` 返回“目标已变化/无法唯一确认”，不执行。
+
+**仍未验证（unverified）**
+
+- 真机权限撤销瞬间的清空/转态与动作竞态。
+- 重复/ordinal/离屏/刘海项在真实 AX 下是否确实被 `resolveTarget` 拒绝（本轮无真机 AX）。
+- 目标移动/换 bundle 的真实检测效果。
+- VoiceOver 对能力原因的读法、footer 文案在浅/深色与窄面板下的可读性。
+- 面板显示中打开菜单的互斥时序（本阶段不发送动作，无法真机触发）。
+- 不能声明“真实目标已正确识别”“权限撤销 UI 已通过”“离屏/刘海项已可操作”。
+
+### 0.34 P1 UX 修正准入：能力表达与信息区（2026-11-30）
+
+- 触发事实（只读核对）：P3 已删除 `AXActionNames`/`AXUIElementPerformAction`，所有“图标旁菜单”均不可执行；但 `NotchPanelView` 仍用 `item.isAvailable` 渲染 `Button` 并给出“打开该图标的菜单”提示，等于把“身份核查通过”伪装成“可以打开菜单”。同时 footer 把“替代图 / 菜单未验证 / 完整名称 / 未显示数量 / 不可用数量 / 关闭 / Esc”塞进单行，在 160–392pt 宽、长名称、全受限或 hiddenCount>0 时互相挤压，空间不足数量可能被截断。
+- 本阶段只修 UI 表达与信息区，不改能力判断、动作路径或安全守卫。
+- 允许修改：`Sources/BarFoldApp/Panel/NotchPanelView.swift`、`Sources/BarFoldApp/Panel/NotchPanelGridLayout.swift`、本进度文档。明确不改：`NotchPanelModel.swift`、`NotchPanelActionService.swift`、`MenuBarItemCatalog.swift`、`NotchPanelController.swift`、触发/权限/自动收回/身份逻辑。
+- 修正口径：
+  1. **不再承诺菜单**：所有瓦片改为可聚焦的只读项，不再使用 `Button`、不再提供“打开菜单”的 hint/可点暗示；`.supported` 仅表示身份/屏幕守卫通过，不等于可打开菜单。
+  2. **明确原因**：ready 常驻一行“只读：图标旁菜单尚未验证”；每项 hover/聚焦名称与 `.help` 追加该等级的真实原因；VoiceOver 的 value 对 `.supported` 与 `.unverified`/`.blocked` 分别读出“菜单未验证”或具体原因。
+  3. **有界信息区**：新增固定 3 行信息区（容量/受限摘要、只读原因、替代图+名称），高度写入 `NotchPanelGridLayout` 的 chrome 并从可用高度扣除；容量不足行放在最上方并单独成行，使用 `layoutPriority` 与最小缩放，优先于名称/替代图，不被挤掉。
+  4. **极端高度**：容量不足行位于面板最上方，面板被裁切时仍优先保留；“还有 N 个未显示”同时由布局几何保证不静默隐藏。
+  5. **辨识度**：图标保持满不透明与可辨认；只有身份/屏幕受限项保留角标和轻微弱化，不把所有项统一灰化。
+  6. **名称**：名称只在 hover/键盘聚焦时显示；`.help` 包含完整 App 名、同 App 序号、标题/描述与该等级状态，长名称在行内截断但 tooltip 完整。
+- 保持：严格无滚动/无翻页；不新增权限、全局监听、CLI/协议/设置 key；不移动图标、不写 `AXPosition`/`layout.json`；不跑 GUI/AX/e2e/`swift test`；不提交。
+- 验收层级：L0 `swift build -c debug` + `git diff --check` + 静态核对；L4 真机窄面板/VoiceOver/极端高度均 `unverified`。
+
+### 0.35 P1 UX 修正结果：能力表达与信息区（2026-11-30）
+
+**改动文件（本阶段）**
+
+- `Sources/BarFoldApp/Panel/NotchPanelView.swift`：
+  - 删除所有图标瓦片的 `Button`、`accessibilityHint("打开该图标的菜单")` 与可点卡片底；所有瓦片改为可聚焦只读项，无 button trait，不再承诺打开菜单。
+  - 每个项的 `.help` 与 VoiceOver value 明确写出状态：`.supported` 为“图标旁菜单未验证，当前不可打开”；`.unverified`/`.blocked` 追加其真实原因并说明当前不可打开。
+  - 新增固定 3 段信息区（共 56pt）：第 1 行容量/受限摘要（hiddenCount>0 时置顶、单独成行、warning 图标 + 加粗文本，最高 layoutPriority），第 2 行可换 2 行的“只读：图标旁菜单尚不可用（未验证）”，第 3 行“替代图 · 名称/提示”；名称行截断但 `.help` 提供完整 App 名、同 App 序号、标题与状态。
+  - footer 缩减为关闭按钮 + `Esc`（非 ready 状态保留“只读；不会移动图标”），不再与数量/名称抢宽。
+  - 图标保持满不透明；只有身份/屏幕受限项保留角标与 0.8 弱化，不以一律灰化作为捷径。
+- `Sources/BarFoldApp/Panel/NotchPanelGridLayout.swift`：
+  - `Result` 增加 `infoHeight`；chrome 由 `padding*2 + infoHeight + footerHeight` 组成，固定信息区高度真实参与容量/行数计算。
+  - `infoHeight = 14*2 + 28 = 56`：容量行 14、可换 2 行的能力说明 28、名称/替代图行 14。
+- `docs/superpowers/progress/2026-11-30-notch-icon-shelf.md`：追加 0.34 准入与本结果。
+
+**未改动的 P3 工作**
+
+- `NotchPanelModel.swift`、`NotchPanelActionService.swift`、`MenuBarItemCatalog.swift`、`NotchPanelController.swift` 均未改；能力判断、身份重验、权限守卫、动作路径保持 P3 状态。
+- 没有新增权限、全局事件监听、CLI/协议/设置 key、滚动或翻页；没有移动图标、写 `AXPosition`/`layout.json`。
+
+**实际命令与原始结果**
+
+```text
+$ swift build -c debug
+[3/6] Emitting module BarFold
+[4/6] Compiling BarFold NotchPanelView.swift
+[4/7] Write Objects.LinkFileList
+[5/7] Linking BarFold
+[6/7] Applying BarFold
+Build complete! (1.87s)
+build_exit=0
+
+$ git diff --check
+diff_check_exit=0
+
+$ grep -nE "ScrollView|ScrollViewReader|scrollTo|scrollButton|chevron\.left|chevron\.right|Paging|pageCount" Sources/BarFoldApp/Panel/NotchPanelView.swift
+（无匹配）
+scroll_grep_exit=1
+
+$ grep -rnE "AXUIElementPerformAction|AXActionNames|AXPress|AXShowMenu|CGEvent|CGWindowListCreateImage" Sources/BarFoldApp/Panel Sources/BarFoldApp/MenuBar
+MenuBarItemMover.swift:48/154/155（既有合成拖拽实现，非本阶段）
+forbidden_grep_exit=0
+```
+
+- `Button` 在视图内只剩系统设置、重试与关闭按钮；图标瓦片已无 `Button`。
+- 本机没有 `rg`，静态检查用 `grep` 等价执行。
+- 本阶段未运行：`swift test`、`scripts/e2e.sh`、App/CLI、GUI、AX 真机、截图、专项评测、独立评审、提交。
+
+**仍未验证（unverified）**
+
+- 160pt / 392pt 宽下三行信息区的真实换行、截断与最小缩放；英文两行状态是否完整可读。
+- 极端高度（信息区 56pt + footer 18pt 接近可用高度）时顶部容量行是否如预期保留、内容区裁切是否可接受。
+- hover/键盘聚焦名称、`.help` 完整名称与序号、点击聚焦但不触发动作的真实手感。
+- VoiceOver 对只读项（无 button trait）的读法、value 中的原因、同 App 多图标序号。
+- 浅/深色、降低动态、多屏/全屏。
+- 所有项仍不可打开图标旁菜单；本阶段只让界面如实表达，不改变这一事实，也不声称 P2 已完成。
+
+### 0.36 阶段 P2 准入：图标旁真实代理菜单（2026-11-30）
+
+- 依据：用户已明确批准“原生菜单无法定位到图标旁时，使用可信代理菜单”；本轮要求尽可能实现真实 AX 节点代理，不再把“先做真机专项评测”作为前置门禁。P1/P3 已落版并通过编译，本阶段只在其上追加，不回退 0.34/0.35 的信息区与只读表达。
+- **用户批准 vs 仓库约束**：
+  - 用户批准的是：只读目标 App 暴露的真实菜单节点，在图标附近用代理菜单呈现；用户显式选择真实菜单项后，执行该菜单项的真实 AX 动作。
+  - `AGENTS.md` 继续不修改；面板扫描保持只读、不写布局、不移动图标、不伪造屏幕外/刘海遮挡图标可操作、不新增权限。
+  - 唯一写侧动作：用户从代理菜单选择某一真实菜单项后，对该 `AXMenuItem` 发送一次 AX 动作。绝不向菜单栏图标发送 `AXPress`/`AXShowMenu`，不打开原生菜单，不回退顶部，不合成鼠标/键盘事件，不写 `AXPosition`。
+  - 若目标未暴露 `AXMenu` 子树、菜单读取不完整、层级/数量超限或绑定不唯一：明确 `.unavailable`，不展示猜测菜单，不发送动作。
+- **技术路径（只读探测）**：读取目标 `AXMenuBarItem` 的 `AXChildren`，寻找 `AXMenu`；逐层读取 `AXMenuItem` 的标题/描述、`AXEnabled`、`AXHidden`、`AXMenuItemMarkChar`、`AXMenuItemCmdChar`/`Glyph`/`Modifiers`、`AXIdentifier` 与子菜单。用 `NSMenu` 在瓦片位置弹出代理壳，首行禁用说明“代理菜单（真实 AX 节点，非 App 原生菜单）”；真实分隔线、勾选、禁用、快捷键、多级子菜单按节点生成。
+- **执行与安全**：用户选择后重查权限、重新解析唯一目标（bundle/frame 容差 2pt）、按 index path 重读菜单并校验标题/identifier/可用/无子菜单；仅对该真实菜单项检查 `AXPress` 并执行一次。成功只报告“已发送一次执行请求，未确认 App 的实际结果”，不写成目标动作已成功；失败不重试、不回退菜单栏图标。
+- **焦点/生命周期**：代理菜单打开期间不关闭面板、不把自身 NSMenu 误判为“已有菜单打开”；关闭后把焦点还给面板。目标退出、权限撤销、菜单结构变化均如实提示。
+- **敏感内容**：菜单标题/快捷键只在内存与界面中呈现，不写入 `EventLog`、诊断 JSON、进度文档或错误消息；本记录不包含任何真实菜单标题。
+- **允许修改**：新建 `Sources/BarFoldApp/Panel/NotchPanelProxyMenu.swift`；修改 `NotchPanelActionService.swift`、`NotchPanelController.swift`、`NotchPanelModel.swift`、`NotchPanelView.swift`、`README.md`（仅第 102 行措辞）、本进度文档与计划文档。不创建 `NotchPanelMenuProbe.swift`；不改 `AGENTS.md`。
+- **验收层级**：L0 `swift build -c debug` + `git diff --check` + 只读静态检查；真实菜单读取、NSMenu 焦点、菜单项执行结果、目标退出/权限撤销均为 `unverified`。
+- **不做的**：App/GUI/AX 真机、e2e、`swift test`、新权限、录屏、合成输入、移动图标、写布局、提交。
+- **TDD 说明**：用户明确不跑测试，RED/GREEN 无法执行；以编译、静态检查和代码路径核对为准，不声称真机通过。
+
+### 0.37 阶段 P2 结果：图标旁真实代理菜单（2026-11-30，已被 0.38/0.39 取代）
+
+> 历史记录：本节描述的代理菜单代码已按主代理复核决定删除，现行为见 0.38/0.39 的“真实菜单激活”。
+
+**已实现（P2-B；P2-A 原生菜单仍未实现）**
+
+- 新增 `Sources/BarFoldApp/Panel/NotchPanelProxyMenu.swift`：
+  - 只读读取目标 `AXMenuBarItem` 的 `AXChildren`，寻找真实 `AXMenu`；再逐层读取 `AXMenuItem` 的标题/描述、`AXEnabled`、`AXHidden`、`AXMenuItemMarkChar`、`AXMenuItemCmdChar`/`Glyph`/`Modifiers`、`AXIdentifier` 和子菜单。
+  - 递归支持多级菜单；超过 5 层、单层 120 项或 1.5s 读取 deadline 即整体返回 `.unavailable`，不展示不完整/猜测菜单。
+  - 每个节点保留原始 index path 与读取时的真实 label/identifier，供选择时精确重绑定；隐藏项跳过但保留路径索引。
+  - `NSMenu` 代理壳：首行禁用说明“代理菜单（真实 AX 节点，非 App 原生菜单）”；真实分隔线、`state = .on` 勾选、禁用项、`keyEquivalent` + 修饰键、递归子菜单；未命名真实节点显示占位并禁用，不伪造标题。
+- 修改 `Sources/BarFoldApp/Panel/NotchPanelActionService.swift`：
+  - `readMenu`：复用 P3 的权限、能力、离屏、刘海、重复、ordinal、已打开菜单、`resolveTarget` 身份重验（bundle/frame 容差 2pt），再读取真实菜单；不发送动作。
+  - `performMenuItem`：用户选择后重查权限与目标身份，按 index path 重读并校验真实 label/identifier/`AXEnabled`/无子菜单；仅对该 `AXMenuItem` 检查 `AXPress` 并执行一次。
+  - 成功只返回 `.sentUnconfirmed`，界面写“已发送一次执行请求；未确认实际结果”，不写成目标动作成功；失败不重试、不回退菜单栏图标。
+  - 没有任何对菜单栏图标的 `AXPress`/`AXShowMenu`；不写 `AXPosition`、不合成输入、不启动 App。
+- 修改 `NotchPanelController.swift`：
+  - 点击 `.supported` 行先异步读取真实菜单；成功则在瓦片下方（扣除信息区高度后的真实网格坐标）弹出代理菜单；读取失败把该行标记为 `.unverified` 并显示真实原因。
+  - `isProxyMenuOpen` 期间暂停指针关闭与“已有菜单打开”误判；`windowDidResignKey` 在代理菜单/动作进行中不关闭面板；菜单关闭后 `makeKey()` 归还焦点；`close` 取消菜单 tracking 并作废 action token；权限撤销时取消代理菜单。
+  - 目标退出/权限撤销/重复 ID/ordinal/离屏/刘海仍由现有守卫拒绝。
+- 修改 `NotchPanelModel.swift`：`capability` 可更新；新增 `markUnavailable(sourceID:reason:)`，读取不到真实菜单后该行变为只读并显示原因。
+- 修改 `NotchPanelView.swift`：
+  - `.supported` 行恢复为真正的 `Button`（打开代理菜单），其余行保持可聚焦只读；信息区常驻“代理菜单：真实 AX 节点，非原生；读取失败会降级”，并在有 `model.message` 时优先显示最新的读取/执行/失败反馈；每项 help/VoiceOver 写明代理菜单状态；`Return` 可打开当前聚焦的合格项。
+  - 保留 0.34/0.35 的有界三行信息区、容量提示、替代图说明与无滚动布局。
+- 修改 `README.md`：仅第 102 行“不复刻菜单”精确同步为“可读的真实 AX 菜单节点以代理菜单呈现，不伪造、不打开原生菜单”；保留其已有的未提交改动。`AGENTS.md` 未改。
+- 修改计划文档：P2 改为已批准并立即实现的 P2-B；移除 P2-B 的“先做真机专项评测”门禁；P2-A 标为未实现；更新冲突表与验证矩阵。
+
+**AGENTS 约束与用户批准的分界**
+
+- 扫描仍只读：不写布局、不移动图标、不写 `AXPosition`、不申请屏幕录制/输入监控/新权限。
+- 唯一写侧动作：用户从代理菜单显式选择真实菜单项后，对该 `AXMenuItem` 发送一次 `AXPress`；不向菜单栏图标发送打开菜单的动作，不在顶部原生位置打开目标菜单。
+- 屏幕外/刘海/重复/ordinal 继续不可操作；不因为代理菜单而放宽任何守卫。
+- `AGENTS.md` 未修改；README 仅精确同步一处。
+
+**实际命令与原始结果**
+
+```text
+$ swift build -c debug
+[3/11] Compiling BarFold NotchPanelModel.swift
+[4/13] Compiling BarFold NotchPanelCoordinator.swift
+[5/13] Compiling BarFold MenuBarItemCatalog.swift
+[6/13] Compiling BarFold NotchPanelController.swift
+[7/13] Compiling BarFold NotchPanelView.swift
+[8/13] Compiling BarFold NotchPanelActionService.swift
+[10/13] Compiling BarFold NotchPanelProxyMenu.swift
+（仅既有 AppDelegate.swift:707 activateIgnoringOtherApps 弃用警告）
+[14/15] Applying BarFold
+Build complete! (1.97s)
+build_exit=0
+
+（后续焦点/超时/文案调整后复编）
+$ swift build -c debug
+[3/7] Compiling BarFold NotchPanelController.swift
+[4/7] Compiling BarFold NotchPanelView.swift
+Build complete! (3.01s)
+build_exit=0
+
+（增加代理菜单显示失败提示后复编）
+$ swift build -c debug
+[3/7] Compiling BarFold NotchPanelController.swift
+[4/7] Emitting module BarFold
+[5/7] Linking BarFold
+Build complete! (2.23s)
+build_exit=0
+
+$ git diff --check
+diff_check_exit=0
+
+$ grep -rnE "AXUIElementPerformAction|AXActionNames|AXPress|AXShowMenu|CGEvent|CGDisplayStream|CGWindowListCreateImage|NSAppleScript|AXPosition" Sources/BarFoldApp/Panel Sources/BarFoldApp/MenuBar
+NotchPanelActionService.swift:85  actions.contains(kAXPressAction)
+NotchPanelActionService.swift:100 AXUIElementPerformAction(menuItem, kAXPressAction)
+MenuBarItemMover.swift:40/48/154/155（既有拖拽实现，非本阶段）
+MenuBarItemCatalog.swift:350（既有只读坐标读取）
+forbidden_grep_exit=0
+```
+
+- `AXPress` 仅作用于 `AXMenuItem`（真实菜单项），不作用于菜单栏图标；没有新增 `CGEvent`/录屏/`AXPosition` 写入。
+- 本机没有 `rg`，静态检查用 `grep` 等价执行。
+- 本阶段未运行：App/CLI、GUI、AX 真机、e2e、`swift test`、截图、基线/专项评测、独立评审、提交。
+
+**代码覆盖 vs 未验证**
+
+- 已覆盖（代码路径）：真实菜单节点读取、分隔线/勾选/禁用/快捷键/多级子菜单生成、用户选择后的身份/权限重验、真实菜单项单次动作、读取失败降级、权限撤销取消菜单、目标退出/重复/ordinal/离屏/刘海拒绝、敏感内容不写日志。
+- 未验证（unverified）：目标 App 是否在菜单未打开时通过 `AXChildren` 暴露 `AXMenu`；`AXMenuItem` 在菜单未打开时是否暴露 `AXPress`；非激活 App/非激活面板下 `NSMenu.popUp` 是否返回 true 并正常跟踪（返回 false 时界面提示“未显示、未执行”）；真实菜单的实际渲染/快捷键显示；子菜单展开/关闭；目标退出与权限撤销的真实时序；所有 App 的兼容性。
+
+**当前仍不能操作/会如实降级的目标**
+
+1. 目标未暴露可读 `AXMenu`：点击后标记“目标未暴露可读的菜单节点；未生成代理菜单”，该行转只读，不显示空菜单。
+2. 菜单读取不完整/超层/超项/超时：整体不显示代理菜单，标记不可用。
+3. 菜单项不暴露 `AXPress`：选择后返回“该菜单项不支持安全执行，未执行”。
+4. 菜单项在打开后发生变化（label/identifier/enabled/子菜单）：拒绝并提示“菜单项已变化，未执行”。
+5. 屏幕外、刘海遮挡、重复 ID、ordinal：继续保持原守卫，不可操作。
+6. 未命名真实菜单项：显示占位并禁用，不猜测其功能。
+7. 目标退出/权限撤销：读取或执行前拒绝；权限撤销时关闭代理菜单并转权限说明。
+
+**结论**
+
+- P2-B 代理菜单代码已接入并通过编译；它只使用目标 App 真实可读的 AX 菜单节点，用户显式选择后才对该真实菜单项执行一次动作。
+- 不能声明“真实菜单一定可读”“菜单一定出现在图标旁”“目标动作成功”“真机已通过”；这些仍是 `unverified`。
+- 未改 `AGENTS.md`、未新增权限、未移动图标、未写布局、未提交。
+
+### 0.38 阶段 P2 修订准入：真实菜单激活（2026-11-30）
+
+- **触发事实（主代理复核）**：上一版代理菜单依赖目标 App 在菜单未打开时通过 `AXChildren` 暴露 `AXMenu`，真实 App 多数不满足；用户实测点击后无法得到正常菜单。主代理决定不再保留代理路径。
+- **用户已确认的取舍**：真实原生菜单只能出现在真实状态项所在位置；不再追求“面板瓦片旁”的菜单，也不复制/模拟菜单内容。旧“代理菜单/P2-B”路径作废。
+- **本阶段目标**：点击面板中的合格图标 → 对真实状态项执行**一次** `AXPress`（真实点击行为，可打开菜单或自定义弹窗），否则 `AXShowMenu`；由目标 App 自己弹出真实菜单/弹窗。成功只表示“激活请求已发送”，不表示目标动作已完成。
+- **保留全部安全守卫**：权限、`capability`、`onScreen`、`underNotch`、`duplicate`、`ordinal`、菜单互斥、`resolveTarget` 唯一匹配、bundle/frame ≤2pt、当前屏幕内、动作前权限复查。不写 `AXPosition`、不合成鼠标、不移动光标、不重试、不启动 App、不新增权限。
+- **失败语义**：失败保留面板并在信息区显示原因，不 `markUnavailable`；成功立即 `close(reason:"menu")`，让目标 App 自己的菜单/弹窗获得焦点。
+- **删除范围**：`Sources/BarFoldApp/Panel/NotchPanelProxyMenu.swift` 及所有 `NotchPanelProxyMenu*`、`readMenu`、`performMenuItem`、`presentProxyMenu`、`proxyMenuAnchor`、`isProxyMenuOpen` 等引用/文案。文件用 `mv` 移入 `~/.Trash/`，不直接 `rm`。
+- **允许修改**：`NotchPanelActionService.swift`、`NotchPanelController.swift`、`NotchPanelView.swift`、`README.md`（仅第 102 行）、计划文档、本进度文档。`NotchPanelModel.swift` 只在需要删除代理专用 `markUnavailable` 时改动。不改 `AGENTS.md`、`Package.swift`、CLI、协议、脚本、`/Applications`。
+- **验收层级**：L0 `swift build -c debug`；固定身份 `scripts/build.sh --local-signed` 与 `scripts/signing-check.sh`；真机菜单位置/popover/刘海/离屏/权限撤销/多屏均为 `unverified`。
+- **不做的**：安装/替换 `/Applications`、启动 App、CLI、GUI、AX 真机、e2e、`swift test`、截图、基线/专项评测、独立评审、提交。
+- **TDD 说明**：用户明确不跑测试，RED/GREEN 无法执行；以编译、签名检查和代码路径核对为准，不声称真机通过。
+
+### 0.39 阶段 P2 修订结果：真实菜单激活（2026-11-30）
+
+**已完成**
+
+- `NotchPanelActionService.swift`：
+  - 删除 `NotchPanelProxyMenuReadOutcome`、`NotchPanelProxyMenuActionOutcome`、`readMenu`、`performMenuItem` 及所有代理类型依赖。
+  - 新增 `NotchPanelActivationOutcome`（`activated` / `blocked` / `failed`）与 `activate(item:screens:notch:)`。
+  - 保留全部守卫：权限、`capability`、`onScreen`、`underNotch`、`duplicate`、`ordinal`、菜单互斥、`resolveTarget` 唯一匹配、bundle/frame ≤2pt、当前屏幕内、动作前权限复查。
+  - 读取状态项 `AXActionNames`：优先 `kAXPressAction`（真实点击行为，可打开菜单或自定义弹窗），否则 `kAXShowMenuAction`；只执行一次。无动作/失败返回可读原因；成功只返回“已激活/请求已发送”，不写成目标动作成功。
+  - 不重试、不合成鼠标、不移动光标、不写 `AXPosition`。
+- `NotchPanelController.swift`：
+  - 删除 `currentLayout`、`isProxyMenuOpen`、`proxySelectionMade`、`activeProxyMenu`、`proxyPresenter`、`presentProxyMenu`、`performProxySelection`、`proxyMenuAnchor`。
+  - `activate(item)` 重验后执行一次真实激活；成功立即 `close(reason:"menu")`，让目标 App 的菜单/弹窗获得焦点；失败保留面板并在信息区显示原因，不 `markUnavailable`。
+  - `tickPointer` / `windowDidResignKey` 恢复常规逻辑；保留 `isPerformingAction` 防重复点击。
+- `NotchPanelModel.swift`：删除代理专用 `markUnavailable`，`capability` 恢复为 `let`。
+- `NotchPanelView.swift`：`.supported` 行保持 Button，help/VoiceOver 改为“打开该图标的真实菜单/弹窗”；删除所有“代理菜单/真实 AX 节点/非原生”文案；受限行保持可聚焦只读；信息区首行仍是容量/受限数量，第二行显示最近失败反馈或“点击图标打开真实菜单”；footer/替代图说明保留；无滚动/翻页。
+- `README.md`：仅第 102 行同步为“点击图标可打开该图标的真实菜单/弹窗，受限项会明确标注”；保留其它未提交修改。`AGENTS.md` 未改。
+- 删除 `Sources/BarFoldApp/Panel/NotchPanelProxyMenu.swift`：已移动到 `~/.Trash/NotchPanelProxyMenu.swift.20261130-170140-47288`；`Sources` 中无代理菜单残留引用。
+
+**实际命令与原始结果**
+
+```text
+$ swift build -c debug
+[45/47] Linking BarFold
+[46/47] Applying BarFold
+Build complete! (18.24s)
+build_exit=0
+（仅既有 AppDelegate.swift:707 activateIgnoringOtherApps 弃用警告）
+
+$ scripts/build.sh --local-signed
+🔨 Building BarFold v0.3.0 (release)...
+Build complete! (36.75s)
+📦 Assembling release/0.3.0/BarFold.app...
+🔏 Signing (local)...
+   Identity: BarFold Code Signing
+release/0.3.0/BarFold.app: replacing existing signature
+✅ Built release/0.3.0/BarFold.app
+local_signed_exit=0
+
+$ scripts/signing-check.sh
+🔎 Checking .../release/0.3.0/BarFold.app
+   identity: BarFold Code Signing
+   bundle id: com.haoran.BarFold
+   CLI: Contents/Helpers/barfold
+   Sparkle: embedded
+   Sparkle EdDSA public key: present
+✅ Signature checks passed.
+signing_check_exit=0
+
+$ git diff --check
+diff_check_exit=0
+
+$ grep -rn "NotchPanelProxyMenu|proxyMenu|readMenu|performMenuItem" Sources
+（无匹配）
+
+$ grep -rn "AXUIElementPerformAction|kAXPressAction|kAXShowMenuAction|CGEvent|AXPosition" Sources/BarFoldApp/Panel
+NotchPanelActionService.swift:48/51/52/53（真实状态项动作名）
+NotchPanelActionService.swift:69（对真实状态项执行一次动作）
+（无 CGEvent/AXPosition）
+```
+
+- 未安装/替换 `/Applications`；未启动 App/CLI；未运行 GUI/AX 真机、e2e、`swift test`、截图、评测、提交。
+- 固定身份沿用现有证书，未重建。
+
+**仍为 unverified**
+
+- 点击后目标 App 的真实菜单/弹窗是否出现、是否在真实图标处出现。
+- 自定义 popover 的显示/关闭/焦点行为。
+- 刘海遮挡、屏幕外、多屏/全屏、换屏时序。
+- 权限撤销瞬间与目标退出竞态。
+- 不同 App 是否提供 `AXPress` 或 `AXShowMenu`，以及真实 UI 的兼容性。
+
+**当前限制**
+
+- 真实菜单只能出现在真实状态项位置；不会出现在面板瓦片旁。
+- 屏幕外、刘海遮挡、重复 ID、ordinal 项继续保持不可操作。
+- 成功只表示激活请求已发送；不声明目标 App 的动作已完成。
+- 未真机验证，不能声明“所有 App 都能打开真实菜单/弹窗”。
+
+### 0.40 阶段 P0/P2 准入：移除自动拖拽与显式新图标移动（2026-12-03）
+
+依据 `docs/superpowers/plans/2026-12-03-mouse-and-identity.md` 阶段 1（P0+P2）。本段只落版范围与验收，不改写此前记录。
+
+**允许文件**
+
+- `Sources/BarFoldApp/AppDelegate.swift`
+- `Sources/BarFoldApp/Control/CommandRouter.swift`
+- `Sources/BarFoldApp/MenuBar/MenuBarItemMover.swift`
+- `Sources/BarFoldApp/MenuBar/MenuBarItems.swift`（拖拽几何的全局坐标；实际位于 `Sources/BarFoldProtocol/MenuBarItems.swift`）
+- `Sources/BarFoldApp/UI/MenuController.swift`
+- `Sources/BarFoldApp/Core/SettingsStore.swift`
+- `Sources/BarFoldApp/UI/SettingsView.swift`
+- `Tests/BarFoldTests/MenuBarItemsTests.swift`（仅受影响的几何调用/期望）
+- `AGENTS.md`（不变量 15）、`README.md`、`CHANGELOG.md`
+- 本进度文档
+
+**行为**
+
+1. 删除 `didLaunchApplicationNotification` / `startNewItemWatcher` / `autoHideNewItems` 的自动移动路径；启动 +6s 只播种基线，App 启动通知后扫描一次并在约 1.5s 后复查，不做周期轮询。
+2. 同一新 id 需连续两次扫描确认；只统计当前可见组的 managed 项；菜单显示“新图标（N 个未隐藏）”，用户点“移入隐藏组”才移动，“暂时忽略”只清提示。
+3. `startItemMove` / `startMove` 拒绝安全模式、鼠标键按下、已有菜单打开；实际拖拽前过滤仍不在目标组的目标；保留 2 次验证与 undo。
+4. `MenuBarItemMover` 首次拖拽前记录 `CGEvent(source:nil)?.location`，成功/失败且鼠标键已松开时 `CGWarpMouseCursorPosition` 归位；事件序列与 40ms 步长不变。
+5. `MenuBarDragGeometry.plan` 增加 `globalXByID`，source 与 targets 的 x 使用全局坐标（缺失回退 `item.x`）。
+6. `autoHideNewItems` 默认 false、忽略历史 true；`settings set autoHideNewItems=true` 返回“自动移动已移除”；`showNewIconHint` 保留并更新设置文案。
+
+**验收**
+
+- 启动任意 App：光标零移动、零合成鼠标事件。
+- 新图标出现：菜单出现提示，不移动。
+- 点击“移入隐藏组”：一次可预期移动；结束后光标归位；失败有可读原因、可 undo。
+- 非主屏：source/targets 使用全局 x，光标不跑到主屏。
+- `swift build -c debug` 通过。
+
+**验证边界**
+
+- `scripts/e2e.sh`、`swift test`、App/CLI/GUI/AX 真机、截图：**not-run**（用户明确禁止；本轮只做静态编译与代码路径核对）。
+- 不安装/替换 `/Applications`，不提交，不动正在运行的 0.3.0 构建。
+
+### 0.41 阶段 P0/P2 结果：移除自动拖拽与显式新图标移动（2026-12-03）
+
+**实际改动**
+
+- `AppDelegate.swift`：`didLaunchApplicationNotification` 只调用 `router.handleAppLaunched()`（扫描提示）；注入 `router.isSafeMode` / `router.isMenuOpen`；接线 `newItemHintCount` / `newItemHintTitles` / `onMoveNewItems` / `onDismissNewItems`。启动仍调用 `router.startNewItemWatcher()`，但该方法现在只播种基线。
+- `CommandRouter.swift`：删除 `autoHideNewItems()` 与所有自动 `startItemMove`；`handleAppLaunched` 在 +2.5s 扫描、+4.0s 复查，`startNewItemWatcher` 在 +6s 播种；新增连续两次扫描确认的待处理集合、`pendingNewItemCount` / `pendingNewItemTitles` / `movePendingNewItems` / `dismissPendingNewItems`；`startItemMove` 拒绝安全模式、鼠标键按下、非自身菜单打开；`startMove` 再次复查三项并在扫描后过滤已不在目标组的 id；undo 被拒绝时回填条目。
+- `MenuBarItemMover.swift`：新增 `inputBusy`；拖拽前记录 `CGEvent(source:nil)?.location`，`defer` 在成功/失败路径用 `CGWarpMouseCursorPosition` 归位（仅 `pressedMouseButtons == 0`）；`plan` 调用传入 `scan.globalXByID`；事件序列与 40ms 步长未改。
+- `MenuBarItems.swift`（协议层）：`MenuBarDragGeometry.plan` 增加 `globalXByID`，source、targets 排序/落点与 side 判定使用全局 x，缺失回退 `item.x`。
+- `MenuController.swift`：新增 `newItemHintCount` / `newItemHintTitles` / `onMoveNewItems` / `onDismissNewItems` 与 `isMenuOpen`；`showNewIconHint` 且 count>0 时插入“新图标（N 个未隐藏）”子菜单（移入隐藏组/暂时忽略）及 tooltip。
+- `SettingsStore.swift`：`autoHideNewItems` 恒为 false 并写回；历史 true 被忽略；`apply` 对 true 抛出“自动移动已移除”，false 作为 no-op；`showNewIconHint` 保留。
+- `SettingsView.swift`：文案改为“新图标只会在箭头菜单提示，点一次才移动，不会自动接管鼠标。”
+- `Tests/BarFoldTests/MenuBarItemsTests.swift`：几何测试传入 `globalXByID`，新增副屏全局 x 用例（source 2212 / destination 2180）。
+- `AGENTS.md` 不变量 15、`README.md`、`CHANGELOG.md`（未发布段）同步，不再宣称自动移动。
+
+**实际命令与原始结果**
+
+```text
+$ swift build -c debug
+[6/9] Linking BarFold
+[8/9] Applying BarFold
+Build complete! (1.97s)
+build_exit=0
+（仅既有 AppDelegate.swift:720 activateIgnoringOtherApps 弃用警告）
+
+$ swift build --build-tests -c debug
+[13/14] Linking BarFoldPackageTests
+Build complete! (6.05s)
+build_tests_exit=0
+（只编译测试目标，未运行 swift test）
+
+$ git diff --check
+diff_check_exit=0
+
+$ grep -rn "autoHideNewItems" Sources
+SettingsStore.swift（仅兼容键、默认 false、true 抛错）
+（无自动消费者）
+
+$ grep -rn "startItemMove\|movePendingNewItems\|handleAppLaunched\|startNewItemWatcher" Sources/BarFoldApp
+AppDelegate.swift:270 startNewItemWatcher（仅播种）
+AppDelegate.swift:460 handleAppLaunched（仅扫描）
+AppDelegate.swift:482 movePendingNewItems（菜单显式动作）
+AppDelegate.swift:542 startItemMove（设置页显式移动）
+CommandRouter.swift:322 startItemMove（CLI items.move）
+CommandRouter.swift:434 startItemMove（显式 undo）
+CommandRouter.swift:526 movePendingNewItems → startItemMove
+（无启动/后台自动调用）
+
+$ grep -rn "CGEvent\|CGWarpMouseCursorPosition" Sources/BarFoldApp
+MenuBarItemMover.swift:51/77/171/175/176（只在 mover；记录/归位/拖拽事件）
+（其余文件无 CGEvent）
+```
+
+- 未运行 `scripts/e2e.sh`、`swift test`、App/CLI/GUI/AX 真机、截图、安装/替换 `/Applications`；未提交；未动正在运行的 0.3.0 构建。
+
+**仍为 unverified**
+
+- 真机上启动/App 启动时是否真的零光标移动（本轮只做静态路径核对）。
+- 两次扫描确认在真实 App 启动时序下是否总能命中；+2.5s 前出现的图标可能只被播种。
+- 菜单提示的实际渲染、子菜单 tooltip、键盘/VoiceOver 操作。
+- `CGWarpMouseCursorPosition` 归位在真实拖拽后的观感与副屏坐标。
+- 失败路径（权限撤销、目标消失、菜单仍打开）在真机上的可读错误与 undo 行为。
+- 新图标若出现在隐藏组，本轮按计划不提示；“只统计当前可见组”的产品预期仍需用户确认。
+
+### 0.42 阶段 P1 准入：指纹身份解析（2026-12-03）
+
+- 依据：`docs/superpowers/plans/2026-12-03-mouse-and-identity.md` 阶段 2（P1）。用户截图显示 16 项中 15 项标为“缺少稳定标识”；根因是普通 App 通常没有 `AXIdentifier`，id 落到 `::n:`，旧逻辑 `isStableID=false` 直接把行锁死，而 resolver 又因扫描/解析顺序不同拒绝 ordinal。
+- 本阶段目标：不再依赖 `AXIdentifier` 或 ordinal 作为可操作前提；用 bundle + 全局 frame + title/detail/identifier 的唯一指纹在动作前重新定位真实状态项。0 个或多于 1 个候选一律失败关闭。
+- 允许修改文件：
+  - `Sources/BarFoldProtocol/MenuBarItems.swift`
+  - `Sources/BarFoldApp/MenuBar/MenuBarItemCatalog.swift`
+  - `Sources/BarFoldApp/Panel/NotchPanelModel.swift`
+  - `Sources/BarFoldApp/Panel/NotchPanelActionService.swift`
+  - `Sources/BarFoldApp/Panel/NotchPanelView.swift`
+  - `Tests/BarFoldTests/MenuBarItemsTests.swift`
+  - `Tests/BarFoldTests/MenuBarTargetMatcherTests.swift`（新增）
+  - 本进度文档
+- 指纹规则：bundle 必须相等；frame 的 minX/minY/width 差值 ≤ 容差（默认 2pt），height 仅在双方都 > 0 时比较；title/detail/identifier 仅在双方 trim 后都非空时要求相等；恰好一个候选才算 `unique`。
+- 扫描数据：`MenuBarCatalogScan` 增加与 `items` 下标对齐的 `globalFrames`，逐项保存 AX 全局 frame；保留 `globalXByID` 供移动几何使用。面板使用每项自己的 frame，避免重复 identifier 覆盖。
+- 失败关闭：0 候选提示“图标位置已变化，请重新打开面板”；多候选提示“同一 App 有多个无法区分的图标，未执行”；屏幕外、刘海、权限撤销、已有菜单、重复指纹仍拒绝。动作仍只执行一次 `AXPress`/`AXShowMenu`，不重试、不合成事件。
+- 不再使用：`MenuBarItemIdentity.isOrdinalID` 作为动作/展示拦截；按 id 文本重新生成候选的路径。`isOrdinalID` 本身保留供协议兼容与既有单测，不再参与可操作性判断。
+- 验证层级：L0 `swift build -c debug`；L1 `swift test --filter MenuBarTargetMatcherTests`、`swift test --filter MenuBarItemsTests`；`git diff --check`；静态核对无 `isOrdinalID` 动作拦截、无按 id 文本匹配候选、无新增 `CGEvent`/`AXPosition`/权限。
+- 明确不做：不改阶段 1 的自动拖拽/提示/MenuController/AppDelegate/CommandRouter；不改 AGENTS/README/CHANGELOG/Package.swift/CLI/协议 schema；不运行 App/GUI/AX 真机/e2e；不安装/替换 `/Applications`；不提交；不覆盖工作树既有修改；不把指纹写入 `layout.json`；不把“AX 请求已发送”写成目标动作成功。真机结果仍为 `unverified`。
+
+### 0.43 阶段 P1 结果：指纹身份解析（2026-12-03）
+
+**实际改动**
+
+- `MenuBarItems.swift`：
+  - 新增 `MenuBarItemFingerprint`（bundleID、frame、title、detail、identifier）、`MenuBarTargetMatch`（`unique(Int)`/`ambiguous`/`none`）、`MenuBarTargetMatcher.match`。
+  - 匹配规则：bundle 相等；minX/minY/width 差值 ≤ 容差（默认 2）；height 仅在双方 > 0 时比较；title/detail/identifier 仅双方 trim 后都非空时要求相等；恰好一个候选才 unique。
+  - 新增 `MenuBarItemIdentity.identifier(from:)`：从 `bundle::id:<...>` 提取，ordinal/无 identifier 返回空。`isOrdinalID` 保留但不再参与面板可操作性判断。
+- `MenuBarItemCatalog.swift`：
+  - `MenuBarCatalogScan` 新增与 `items` 下标对齐的 `globalFrames`，扫描时逐项 append；保留 `globalXByID` 给移动几何。
+  - 删除 `element(for:)` / `resolveElement` 与 ordinal 拒绝、按 id 文本重生成候选的路径。
+  - 新增 `resolveTarget(for fingerprint:tolerance:)`：遍历各 App 的 `AXExtrasMenuBar` children，收集 role 为 `AXMenuBarItem`、尺寸 > 2 的候选（bundle、frame、title、description、identifier），用 matcher 选唯一。0 候选返回“图标位置已变化，请重新打开面板”；多候选返回“同一 App 有多个无法区分的图标，未执行”。
+- `NotchPanelModel.swift`：
+  - 使用 `scan.globalFrames[index]`，不再用 `globalXByID[item.id]`；`NotchPanelItem` 新增 `globalFrame`、`identifier` 和 `fingerprint`，保留 `globalX`/`width`。
+  - 重复检测改为对整次扫描按 `bundle + 取整 frame + title + identifier` 分组；重复行仍展示但不可操作。
+  - `NotchPanelCapability.evaluate` 删除 `isStableID`；blocked 只剩重复指纹、屏幕外、刘海。`isStableID` 字段/引用已移除。
+- `NotchPanelActionService.swift`：删除 `isOrdinalID` 拦截；用 `item.fingerprint` 调用新 resolver；保留权限、菜单打开、capability、离屏、刘海、重复守卫；动作前再查权限；仍只执行一次 `AXPress`/`AXShowMenu`。
+- `NotchPanelView.swift`：移除稳定标识残留文案；blocked 兜底提示改为“无法唯一确认目标；请重新打开面板”。锁角标仍按重复/离屏/刘海显示，网格/布局未改。
+- 测试：新增 `Tests/BarFoldTests/MenuBarTargetMatcherTests.swift`（14 例：唯一、零候选、多候选、title/detail/identifier 不一致、空值不约束、同 bundle 不同 x、容差边界、height 条件、bundle 不一致）；`MenuBarItemsTests.swift` 增加 `identifier(from:)` 提取用例。
+
+**实际命令与原始结果**
+
+```text
+$ swift build -c debug
+[46/48] Linking BarFold
+[47/48] Applying BarFold
+Build complete! (5.82s)
+build_exit=0
+（仅既有 AppDelegate.swift:720 activateIgnoringOtherApps 弃用警告，无 error）
+
+$ swift test --filter MenuBarTargetMatcherTests
+Test Suite 'MenuBarTargetMatcherTests' passed at 2026-12-03 16:22:01.282.
+	 Executed 14 tests, with 0 failures (0 unexpected) in 0.002 (0.003) seconds
+exit=0
+
+$ swift test --filter MenuBarItemsTests
+Test Suite 'MenuBarItemsTests' passed at 2026-12-03 16:22:00.977.
+	 Executed 34 tests, with 0 failures (0 unexpected) in 0.005 (0.007) seconds
+exit=0
+
+$ git diff --check
+diff_check_exit=0
+```
+
+**静态核对**
+
+```text
+$ grep -rn "isOrdinalID" Sources
+Sources/BarFoldProtocol/MenuBarItems.swift:135（仅定义，无动作/展示拦截）
+
+$ grep -rn "candidate == id|resolveElement|element(for" Sources
+（无结果：按 id 文本匹配候选与旧 resolver 已移除）
+
+$ grep -rn "CGEvent|AXPosition|AXUIElementSetAttributeValue" Sources/BarFoldApp/Panel Sources/BarFoldApp/MenuBar/MenuBarItemCatalog.swift
+（无新增：面板与 catalog 不合成事件、不写 AX 位置；kAXPositionAttribute 仅只读取 frame）
+```
+
+- `AXIsProcessTrusted()` 仍只作权限检查，未新增授权请求、屏幕录制或输入监控。
+
+**现在可操作（静态推断，真机未验证）**
+
+- 任何隐藏组 App 图标，只要动作前能在同一 bundle、同一全局 frame（±2pt）内找到恰好一个候选，且 title/detail/identifier 的非空值一致，就会被视为 `.supported`，不再因缺少 `AXIdentifier` 或 `::n:` ordinal 被锁。
+- 用户截图中 15 个“缺少稳定标识”的常规图标，按本规则应恢复为可操作；真实数量与具体 App 需要在真机面板中复核。
+
+**仍失败关闭**
+
+- 0 候选（图标移动/消失/面板过期）：提示“图标位置已变化，请重新打开面板”。
+- 多候选（同一 App 有多个无法区分）：提示“同一 App 有多个无法区分的图标，未执行”。
+- 重复指纹行（整次扫描同 bundle + 取整 frame + title + identifier）：展示但不可操作。
+- 屏幕外、刘海遮挡、权限撤销、已有菜单打开：继续拒绝，不发送 AX 动作。
+- 只发送一次 `AXPress`/`AXShowMenu`；返回成功只表示请求已发送，不证明目标菜单真的出现。
+
+**真机未验证**
+
+- 15 个图标在真实面板中是否都变为可操作；具体哪些 App 的 title/detail 在扫描与动作之间会变化（变化的会被失败关闭）。
+- `AXExtrasMenuBar` 重新读取的 frame 是否稳定落在 ±2pt 内；副屏/全屏/展开动画期间是否抖动。
+- 重复指纹分组在真实 App 多图标场景中是否会误判（误判会多锁，不会误开）。
+- 真实点击后的菜单/弹窗位置、焦点与面板关闭时序仍未验证。
+- 未运行 `scripts/e2e.sh`、App/GUI/AX 真机、截图、安装/替换 `/Applications`；未提交；阶段 1 的自动拖拽/提示逻辑未改动。
+
+## 0.44 阶段 P3 最终复核与安装（2026-12-03）
+
+- `swift build -c debug`：Build complete (0.57s)，exit 0。
+- `scripts/build.sh --local-signed`：✅ Built release/0.3.0/BarFold.app，exit 0。
+- `scripts/signing-check.sh`：identity=BarFold Code Signing、bundle id 固定、Sparkle 嵌入、EdDSA 公钥存在，✅ passed。
+- 安装：旧实例退出并移到废纸篓；`/Applications/BarFold.app` 为本次固定身份产物；`codesign` Authority=BarFold Code Signing；启动 PID 41461。
+- `barfold doctor`：app-running、engine、arrow、separator、login-item、update、hotkey、screens、socket 通过；panel=enabled, no attempt yet。
+- 静态核对：后台无 `startItemMove`；`CGEvent` 仅存在于 `MenuBarItemMover`；无代理菜单残留；无 `isOrdinalID` 动作/展示拦截；`git diff --check` exit 0。
+- 未运行：`scripts/e2e.sh`、GUI/AX 真机、截图、`swift test` 全量。新增 matcher/geometry 定向单测已各跑一次（14 + 34 例，0 失败）。
+- 真机未验证：15 个图标是否全部恢复可操作、真实菜单位置/焦点、菜单提示时序、光标归位观感、副屏移动落点、权限撤销与目标退出竞态。
