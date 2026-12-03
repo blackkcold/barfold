@@ -216,10 +216,6 @@ final class SettingsStore: ObservableObject {
                 guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
                 if panelEnabled != newValue { panelEnabled = newValue; changed.append(key) }
 
-            case "panelEnabled":
-                guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
-                if panelEnabled != newValue { panelEnabled = newValue; changed.append(key) }
-
             case "hasCompletedOnboarding":
                 guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
                 if hasCompletedOnboarding != newValue { hasCompletedOnboarding = newValue; changed.append(key) }
