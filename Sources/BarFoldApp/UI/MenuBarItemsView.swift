@@ -158,6 +158,7 @@ struct MenuBarItemsView: View {
 
     @StateObject private var model: MenuBarItemsModel
     @State private var collapsed = false
+    @State private var panelStatus: JSONValue?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -189,9 +190,13 @@ struct MenuBarItemsView: View {
         }
         .onAppear {
             collapsed = actions.isCollapsed()
+            panelStatus = actions.panelStatus()
             model.start()
         }
         .onDisappear { model.stop() }
+        .onChange(of: settings.panelEnabled) { _, _ in
+            panelStatus = actions.panelStatus()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .barFoldStateDidChange)) { _ in
             collapsed = actions.isCollapsed()
         }
@@ -205,6 +210,41 @@ struct MenuBarItemsView: View {
     }
 
     // MARK: - Permission
+
+    private var panelStatusText: String {
+        guard settings.panelEnabled else {
+            return L10n.t("面板已关闭", "panel off")
+        }
+        guard let last = panelStatus?["last"], !last.isNull else {
+            return L10n.t("尚未触发", "not triggered yet")
+        }
+        let outcome = last["outcome"]?.stringValue ?? "unknown"
+        let count = last["itemCount"]?.intValue ?? 0
+        switch outcome {
+        case "ready":
+            return L10n.t("已显示 \(count) 个隐藏图标", "showed \(count) hidden icon(s)")
+        case "empty":
+            return L10n.t("未发现隐藏图标", "no hidden icons found")
+        case "permissionDenied":
+            return L10n.t("未显示：未授权辅助功能", "not shown: Accessibility not granted")
+        case "timedOut":
+            return L10n.t("未显示：读取超时", "not shown: read timed out")
+        case "failed":
+            return L10n.t("读取失败", "read failed")
+        case "notUserExpansion":
+            return L10n.t("上次不是主动展开", "last expansion was not user-initiated")
+        case "noNotchScreen":
+            return L10n.t("当前屏没有刘海", "this screen has no notch")
+        case "menuOpen":
+            return L10n.t("菜单打开时不显示", "not shown while a menu is open")
+        case "collapsed":
+            return L10n.t("面板不可见（菜单栏未展开）", "panel hidden (bar collapsed)")
+        case "disabled":
+            return L10n.t("面板已关闭", "panel off")
+        default:
+            return outcome
+        }
+    }
 
     private var panelCard: some View {
         SettingsCard(
@@ -220,8 +260,8 @@ struct MenuBarItemsView: View {
                 .controlSize(.small)
 
                 Text(L10n.t(
-                    "开启后，只在鼠标停在菜单栏右侧空白处触发展开时、于该屏菜单栏下方出现；点击或热键展开不显示。默认关闭。",
-                    "When enabled, it appears below the menu bar only after hovering the empty right side of the menu bar on that screen. Click or hotkey expansion does not show it. Off by default."
+                    "开启后，在鼠标停在菜单栏右侧空白处、点击箭头或按热键主动展开时，于该屏菜单栏下方出现隐藏图标的多行网格；不滚动、不分页，名称在悬停或键盘聚焦时显示，空间不足会写明未显示数量。CLI、设置页和启动恢复不显示。默认关闭。",
+                    "When enabled, it appears below the menu bar as a multi-row grid after hovering the empty right side, clicking the arrow or using the hotkey. No scrolling or paging; names appear on hover or keyboard focus, and a lack of space is reported. CLI, Settings and launch restore do not show it. Off by default."
                 ))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -229,12 +269,27 @@ struct MenuBarItemsView: View {
 
                 Label(
                     actions.itemsTrusted()
-                        ? L10n.t("面板读取使用辅助功能；折叠、悬停和热键仍然零权限。", "The panel uses Accessibility for reading; folding, hover and the hotkey remain permission-free.")
-                        : L10n.t("需要辅助功能才能读取隐藏图标；未授权时不会显示面板。", "Accessibility is required to read hidden icons; the panel stays hidden without it."),
+                        ? L10n.t("面板读取使用辅助功能；折叠、悬停、点击和热键仍然零权限。", "The panel uses Accessibility for reading; folding, hover, click and the hotkey remain permission-free.")
+                        : L10n.t("需要辅助功能才能读取隐藏图标；未授权时只显示权限说明，不列图标。", "Accessibility is required to read hidden icons; without it the panel only explains the permission and lists no icons."),
                     systemImage: actions.itemsTrusted() ? "checkmark.circle" : "hand.raised"
                 )
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(L10n.t("上次：\(panelStatusText)", "Last: \(panelStatusText)"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Button {
+                        panelStatus = actions.panelStatus()
+                    } label: {
+                        Label(L10n.t("刷新状态", "Refresh"), systemImage: "arrow.clockwise")
+                            .font(.system(size: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
             }
         }
     }

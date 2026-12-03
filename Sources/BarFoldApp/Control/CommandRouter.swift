@@ -17,10 +17,35 @@ final class CommandRouter {
     private var moveJob: MenuBarMoveJob?
     private var undoStack = MenuBarUndoStack()
     private var newItemDetector = MenuBarNewItemDetector()
+    /// Ids seen once and waiting for the confirmation scan.
+    private var newItemCandidateCounts: [String: Int] = [:]
+    /// New visible-group icons awaiting an explicit move or dismissal.
+    private var pendingNewItemIDs: Set<String> = []
+    private var dismissedNewItemIDs: Set<String> = []
+    private var newItemTitlesByID: [String: String] = [:]
+    private var newItemXByID: [String: Double] = [:]
+    private var newItemAnchorID: String?
+    private var newItemScanInFlight = false
 
     var currentMoveJob: MenuBarMoveJob? { moveJob }
     var canUndoItems: Bool { undoStack.canUndo }
     var itemsTrusted: Bool { AXIsProcessTrusted() }
+
+    var pendingNewItemCount: Int { pendingNewItemIDs.count }
+    var pendingNewItemTitles: [String] {
+        pendingNewItemIDs
+            .sorted {
+                let left = newItemXByID[$0] ?? 0
+                let right = newItemXByID[$1] ?? 0
+                return left == right ? $0 < $1 : left < right
+            }
+            .map { newItemTitlesByID[$0] ?? $0 }
+    }
+
+    /// Injected by AppDelegate. Moves are refused while safe mode is active.
+    var isSafeMode: () -> Bool = { false }
+    /// Injected by MenuController. A still-tracked menu must never overlap a drag.
+    var isMenuOpen: () -> Bool = { false }
 
     var onSetCollapsed: ((Bool, String) -> Void)?
     var onToggle: ((String) -> Void)?
@@ -366,10 +391,26 @@ final class CommandRouter {
         group: MenuBarItemGroup,
         before: String?,
         index: Int,
-        steps: [MenuBarBatchStep]? = nil
+        steps: [MenuBarBatchStep]? = nil,
+        menuInitiated: Bool = false
     ) -> MenuBarMoveJob? {
         if let running = moveJob, running.isRunning { return nil }
         guard statusItems.engine.isAvailable else { return nil }
+        guard !isSafeMode() else {
+            eventLog.log("item_move_refused", ["reason": .string("safe_mode")])
+            return nil
+        }
+        guard NSEvent.pressedMouseButtons == 0 else {
+            eventLog.log("item_move_refused", ["reason": .string("mouse_button_down")])
+            return nil
+        }
+        // A menu action necessarily fires while its own menu is still tracking;
+        // that is the one case allowed here, and startMove re-checks before the
+        // drag actually begins.
+        guard menuInitiated || !isMenuOpen() else {
+            eventLog.log("item_move_refused", ["reason": .string("menu_open")])
+            return nil
+        }
         if steps == nil {
             undoStack.push(MenuBarUndoEntry(layout: layoutStore.layout, ids: ids))
         }
@@ -390,7 +431,13 @@ final class CommandRouter {
         let steps = MenuBarUndoPlanner.plan(entry: entry)
         guard !steps.isEmpty else { return nil }
         let group = steps.last?.group ?? .hidden
-        return startItemMove(ids: entry.ids, group: group, before: nil, index: 0, steps: steps)
+        guard let job = startItemMove(ids: entry.ids, group: group, before: nil, index: 0, steps: steps) else {
+            // Refused (safe mode, pointer down, menu open): keep the undo entry so
+            // the user can retry instead of silently losing it.
+            undoStack.push(entry)
+            return nil
+        }
+        return job
     }
 
     /// Loads the item list off the main thread. The first accessibility call to
@@ -429,45 +476,150 @@ final class CommandRouter {
         if let url { NSWorkspace.shared.open(url) }
     }
 
-    /// Called when a new app launches. New extras are moved into the hidden
-    /// group's left end, which is where macOS would have put them anyway.
+    /// Called when a new app launches. It only refreshes the non-blocking hint;
+    /// no move is ever started from this path.
     func handleAppLaunched() {
-        guard settings.autoHideNewItems, AXIsProcessTrusted() else { return }
+        guard AXIsProcessTrusted() else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            self?.autoHideNewItems()
+            self?.scanNewItems()
+        }
+        // A single scan can miss an extra while its app is still finishing launch,
+        // so confirm once ~1.5 s later. Still no periodic polling.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            self?.scanNewItems()
         }
     }
 
-    /// Seeds the detector at launch, and also runs the auto-hide pass.
+    /// Seeds the detector at launch. Only establishes the baseline: icons that
+    /// existed before BarFold started are never reported as new.
     func startNewItemWatcher() {
         guard AXIsProcessTrusted() else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-            self?.autoHideNewItems()
+            self?.scanNewItems()
         }
     }
 
-    private func autoHideNewItems() {
-        if let job = moveJob, job.isRunning { return }
-        let arrowMinX = statusItems.toggleFrame.map { Double($0.minX) }
+    /// Dismisses the current hint. The ids stay suppressed while the icons remain
+    /// visible, so the same menu entry does not reappear on the next scan.
+    func dismissPendingNewItems() {
+        guard !pendingNewItemIDs.isEmpty else { return }
+        let ids = pendingNewItemIDs
+        dismissedNewItemIDs.formUnion(ids)
+        pendingNewItemIDs.removeAll()
+        newItemCandidateCounts.removeAll()
+        eventLog.log("new_item_hint_dismissed", [
+            "ids": .array(ids.sorted().map { .string($0) }),
+        ])
+    }
+
+    /// The only path that moves new icons. The caller is a menu action or an
+    /// explicit API call; nothing schedules this automatically.
+    @discardableResult
+    func movePendingNewItems(menuInitiated: Bool = false) -> MenuBarMoveJob? {
+        let ids = pendingNewItemIDs
+            .sorted {
+                let left = newItemXByID[$0] ?? 0
+                let right = newItemXByID[$1] ?? 0
+                return left == right ? $0 < $1 : left < right
+            }
+        guard !ids.isEmpty else { return nil }
+        guard let job = startItemMove(
+            ids: ids,
+            group: .hidden,
+            before: newItemAnchorID,
+            index: 0,
+            menuInitiated: menuInitiated
+        ) else { return nil }
+        eventLog.log("new_item_move_started", [
+            "ids": .array(ids.map { .string($0) }),
+        ])
+        return job
+    }
+
+    private func consumePendingNewItems(_ ids: [String]) {
+        let finished = Set(ids)
+        guard !pendingNewItemIDs.isDisjoint(with: finished) else { return }
+        pendingNewItemIDs.subtract(finished)
+        newItemCandidateCounts = newItemCandidateCounts.filter { !finished.contains($0.key) }
+    }
+
+    private func scanNewItems() {
+        guard AXIsProcessTrusted() else { return }
+        guard !newItemScanInFlight else { return }
+        guard let arrowFrame = statusItems.toggleFrame else { return }
+        newItemScanInFlight = true
+        let arrowMinX = Double(arrowFrame.minX)
         let screens = ScreenMapping.descriptors.map(\.frame)
         let catalog = itemCatalog
         Task.detached(priority: .utility) {
             let scan = catalog.scan(arrowMinX: arrowMinX, collapsed: false, screens: screens)
             await MainActor.run { [weak self] in
-                guard let self else { return }
-                let fresh = self.newItemDetector.observe(scan.items)
-                guard !fresh.isEmpty, self.settings.autoHideNewItems else { return }
-                let arrow = arrowMinX ?? 0
-                let hidden = scan.items
-                    .filter { $0.isManaged && ($0.observedGroup ?? MenuBarItemIdentity.classify(x: $0.x, arrowMinX: arrow)) == .hidden }
-                    .sorted { $0.x < $1.x }
-                _ = self.startItemMove(
-                    ids: fresh.map(\.id),
-                    group: .hidden,
-                    before: hidden.first?.id,
-                    index: 0
-                )
+                self?.ingestNewItemScan(scan)
             }
+        }
+    }
+
+    private func ingestNewItemScan(_ scan: MenuBarCatalogScan) {
+        newItemScanInFlight = false
+        guard scan.axTrusted, let arrowRelativeX = scan.arrowMinX else { return }
+        let managed = scan.items.filter(\.isManaged)
+        let liveManagedIDs = Set(managed.map(\.id))
+
+        func observedGroup(_ item: MenuBarItemSnapshot) -> MenuBarItemGroup {
+            item.observedGroup
+                ?? MenuBarItemIdentity.classify(x: item.x, arrowMinX: arrowRelativeX)
+        }
+
+        // Only the currently visible group can be "newly installed and not yet
+        // hidden"; hidden-group items are already where BarFold keeps them.
+        let visibleManaged = managed.filter { observedGroup($0) == .visible }
+        let visibleIDs = Set(visibleManaged.map(\.id))
+        newItemTitlesByID = Dictionary(
+            visibleManaged.map { ($0.id, $0.displayName) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        newItemXByID = Dictionary(
+            visibleManaged.map { ($0.id, $0.x) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        newItemAnchorID = managed
+            .filter { observedGroup($0) == .hidden }
+            .sorted { $0.x < $1.x }
+            .first?.id
+
+        let fresh = newItemDetector.observe(managed)
+        let freshVisibleIDs = Set(fresh.map(\.id).filter { visibleIDs.contains($0) })
+
+        dismissedNewItemIDs.formIntersection(visibleIDs)
+        pendingNewItemIDs.formIntersection(visibleIDs)
+        let hadPending = pendingNewItemIDs
+
+        for id in Array(newItemCandidateCounts.keys) {
+            guard liveManagedIDs.contains(id), visibleIDs.contains(id),
+                  !pendingNewItemIDs.contains(id) else {
+                newItemCandidateCounts[id] = nil
+                continue
+            }
+            // The appearance scan already counted this id once.
+            if freshVisibleIDs.contains(id) { continue }
+            let count = (newItemCandidateCounts[id] ?? 0) + 1
+            if count >= 2, !dismissedNewItemIDs.contains(id) {
+                pendingNewItemIDs.insert(id)
+                newItemCandidateCounts[id] = nil
+            } else {
+                newItemCandidateCounts[id] = count
+            }
+        }
+
+        for id in freshVisibleIDs where !dismissedNewItemIDs.contains(id) {
+            newItemCandidateCounts[id] = max(newItemCandidateCounts[id] ?? 0, 1)
+        }
+
+        if pendingNewItemIDs != hadPending, !pendingNewItemIDs.isEmpty {
+            eventLog.log("new_item_hint", [
+                "count": .number(Double(pendingNewItemIDs.count)),
+                "ids": .array(pendingNewItemIDs.sorted().map { .string($0) }),
+            ])
         }
     }
 
@@ -492,10 +644,28 @@ final class CommandRouter {
     }
 
     private func startMove(job: MenuBarMoveJob, wasCollapsed: Bool) {
+        guard !isSafeMode() else {
+            job.fail(code: ControlErrorCode.conflict, message: "安全模式已开启，未执行移动")
+            restoreCollapse(wasCollapsed)
+            return
+        }
+        guard NSEvent.pressedMouseButtons == 0 else {
+            job.fail(code: ControlErrorCode.conflict, message: "鼠标键仍按下，未执行移动")
+            restoreCollapse(wasCollapsed)
+            return
+        }
+        guard !isMenuOpen() else {
+            job.fail(code: ControlErrorCode.conflict, message: "菜单仍打开，未执行移动")
+            restoreCollapse(wasCollapsed)
+            return
+        }
         guard let arrowFrame = statusItems.toggleFrame else {
             job.fail(code: ControlErrorCode.engineUnavailable, message: "菜单栏几何不可用")
             return
         }
+        // The drag is about to run, so the hint has done its job. If a later
+        // verification fails the move reports it; the hint does not need to stay.
+        consumePendingNewItems(job.ids)
         let arrow = cgRect(arrowFrame)
         // The separator window normally exists; fall back to the arrow's left
         // edge if AppKit has not laid it out yet.
@@ -504,7 +674,7 @@ final class CommandRouter {
         let screens = ScreenMapping.descriptors.map(\.frame)
         let mover = self.mover
         let catalog = self.itemCatalog
-        let ids = job.ids
+        let requestedIDs = job.ids
         let group = job.group
         let index = job.requestedIndex
         let before = job.requestedBefore
@@ -538,6 +708,33 @@ final class CommandRouter {
                     }
                     return
                 }
+
+                // Re-check against the live scan: never drag an item that already
+                // reached the target side (or disappeared) since the click.
+                let liveByID = Dictionary(
+                    scan.items.map { ($0.id, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                let boundary = scan.arrowMinX ?? arrow.x
+                let ids = requestedIDs.filter { id in
+                    guard let item = liveByID[id], item.isManaged else { return false }
+                    let observed = item.observedGroup
+                        ?? MenuBarItemIdentity.classify(x: item.x, arrowMinX: boundary)
+                    return observed != group
+                }
+                if ids.isEmpty {
+                    await MainActor.run {
+                        job.fail(
+                            code: ControlErrorCode.invalidArgument,
+                            message: group == .hidden
+                                ? "这些图标已不在未隐藏区域，未执行移动"
+                                : "这些图标已不在隐藏区域，未执行移动"
+                        )
+                        router.restoreCollapse(wasCollapsed)
+                    }
+                    return
+                }
+
                 let anchor: String? = {
                     if let before { return before }
                     let peers = scan.items
@@ -582,6 +779,8 @@ final class CommandRouter {
                 switch error as? MenuBarMoveError {
                 case .permissionDenied:
                     code = ControlErrorCode.permissionDenied
+                case .inputBusy:
+                    code = ControlErrorCode.conflict
                 case .itemMissing, .itemNotMovable, .itemOffScreen:
                     code = ControlErrorCode.invalidArgument
                 case .verificationFailed, .none:

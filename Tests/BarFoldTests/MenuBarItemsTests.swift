@@ -55,6 +55,21 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertNotEqual(first, second)
     }
 
+    func testIdentityExtractsIdentifierFromID() {
+        let id = MenuBarItemIdentity.make(
+            bundleID: "com.microsoft.OneDrive",
+            identifier: "OneDrive — 个人\n已备份和同步",
+            ordinal: 0
+        )
+        XCTAssertEqual(MenuBarItemIdentity.identifier(from: id), "OneDrive — 个人 已备份和同步")
+    }
+
+    func testIdentityExtractionReturnsEmptyForOrdinalOrUnknownIDs() {
+        let ordinal = MenuBarItemIdentity.make(bundleID: "com.tencent.xinWeChat", identifier: nil, ordinal: 1)
+        XCTAssertEqual(MenuBarItemIdentity.identifier(from: ordinal), "")
+        XCTAssertEqual(MenuBarItemIdentity.identifier(from: "no-separator"), "")
+    }
+
     // MARK: - Geometry classification
 
     func testClassifyUsesArrowLeftEdge() {
@@ -201,10 +216,25 @@ final class MenuBarItemsTests: XCTestCase {
         let target = item("m", id: "m::n:0", x: 900)
         let plan = MenuBarDragGeometry.plan(
             item: target, to: .hidden, index: 0,
-            items: [target], arrow: arrow, separator: separator
+            items: [target], arrow: arrow, separator: separator,
+            globalXByID: ["m::n:0": 900]
         )
         XCTAssertEqual(plan.source.x, 912)
         XCTAssertEqual(plan.source.y, 12)
+    }
+
+    func testDragPlanUsesGlobalXOnASecondaryDisplay() {
+        let target = item("m", id: "m::n:0", x: 200)
+        let anchor = item("a", id: "a::n:0", x: 150, observed: .visible, group: .visible)
+        let plan = MenuBarDragGeometry.plan(
+            item: target, to: .visible, index: 1,
+            items: [target, anchor], arrow: arrow, separator: separator,
+            globalXByID: ["m::n:0": 2200, "a::n:0": 2150]
+        )
+        // Relative x (200/150) would drag toward the primary screen; the global
+        // map keeps the whole gesture on the secondary display.
+        XCTAssertEqual(plan.source.x, 2212)
+        XCTAssertEqual(plan.destination.x, 2180)
     }
 
     func testDragPlanPlacesItemRightOfTheArrowForVisibleIndexZero() {
@@ -212,7 +242,8 @@ final class MenuBarItemsTests: XCTestCase {
         let plan = MenuBarDragGeometry.plan(
             item: target, to: .visible, index: 0,
             items: [target, item("a", id: "a::n:0", x: 1660, group: .visible), item("b", id: "b::n:0", x: 1700, group: .visible)],
-            arrow: arrow, separator: separator
+            arrow: arrow, separator: separator,
+            globalXByID: ["m::n:0": 900, "a::n:0": 1660, "b::n:0": 1700]
         )
         XCTAssertEqual(plan.destination.x, 1654)
         XCTAssertEqual(plan.expectedGroup, .visible)
@@ -224,7 +255,8 @@ final class MenuBarItemsTests: XCTestCase {
         let plan = MenuBarDragGeometry.plan(
             item: target, to: .visible, index: 99,
             items: [target, item("a", id: "a::n:0", x: 1660, group: .visible), item("b", id: "b::n:0", x: 1700, group: .visible)],
-            arrow: arrow, separator: separator
+            arrow: arrow, separator: separator,
+            globalXByID: ["m::n:0": 900, "a::n:0": 1660, "b::n:0": 1700]
         )
         XCTAssertEqual(plan.destination.x, 1730)
         XCTAssertEqual(plan.expectedIndex, 2)
@@ -235,7 +267,8 @@ final class MenuBarItemsTests: XCTestCase {
         let plan = MenuBarDragGeometry.plan(
             item: target, to: .visible, index: 1,
             items: [target, item("a", id: "a::n:0", x: 1660, group: .visible), item("b", id: "b::n:0", x: 1700, group: .visible)],
-            arrow: arrow, separator: separator
+            arrow: arrow, separator: separator,
+            globalXByID: ["m::n:0": 900, "a::n:0": 1660, "b::n:0": 1700]
         )
         XCTAssertEqual(plan.destination.x, 1702)
     }
@@ -244,7 +277,8 @@ final class MenuBarItemsTests: XCTestCase {
         let target = item("m", id: "m::n:0", x: 900)
         let plan = MenuBarDragGeometry.plan(
             item: target, to: .hidden, index: 0,
-            items: [target], arrow: arrow, separator: separator
+            items: [target], arrow: arrow, separator: separator,
+            globalXByID: ["m::n:0": 900]
         )
         XCTAssertEqual(plan.destination.x, 1600)
     }
@@ -254,7 +288,8 @@ final class MenuBarItemsTests: XCTestCase {
         let plan = MenuBarDragGeometry.plan(
             item: target, to: .hidden, index: 0,
             items: [target, item("c", id: "c::n:0", x: 100), item("d", id: "d::n:0", x: 150)],
-            arrow: arrow, separator: separator
+            arrow: arrow, separator: separator,
+            globalXByID: ["m::n:0": 900, "c::n:0": 100, "d::n:0": 150]
         )
         XCTAssertEqual(plan.destination.x, 94)
     }
@@ -264,7 +299,8 @@ final class MenuBarItemsTests: XCTestCase {
         let system = item("cc", id: "cc::id:clock", x: 1700, kind: .system, observed: .visible)
         let plan = MenuBarDragGeometry.plan(
             item: target, to: .visible, index: 0,
-            items: [target, system], arrow: arrow, separator: separator
+            items: [target, system], arrow: arrow, separator: separator,
+            globalXByID: ["m::n:0": 900, "cc::id:clock": 1700]
         )
         XCTAssertEqual(plan.destination.x, 1654)
     }

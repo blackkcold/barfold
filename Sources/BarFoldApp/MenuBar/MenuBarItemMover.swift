@@ -4,6 +4,7 @@ import BarFoldProtocol
 
 enum MenuBarMoveError: LocalizedError, Equatable {
     case permissionDenied
+    case inputBusy
     case itemMissing(String)
     case itemNotMovable(String)
     case itemOffScreen(String)
@@ -13,6 +14,8 @@ enum MenuBarMoveError: LocalizedError, Equatable {
         switch self {
         case .permissionDenied:
             return "菜单栏图标管理需要辅助功能权限。"
+        case .inputBusy:
+            return "鼠标键仍按下，未执行移动。"
         case .itemMissing(let id):
             return "找不到菜单栏项：\(id)"
         case .itemNotMovable(let id):
@@ -65,6 +68,15 @@ final class MenuBarItemMover: @unchecked Sendable {
         isCancelled: @escaping () -> Bool = { false }
     ) throws -> MenuBarMoveResult {
         guard AXIsProcessTrusted() else { throw MenuBarMoveError.permissionDenied }
+        // Synthesising a drag while the user is still holding a button would
+        // fight the real input stream; refuse instead of guessing.
+        guard NSEvent.pressedMouseButtons == 0 else { throw MenuBarMoveError.inputBusy }
+
+        // The drag moves the real pointer. Remember where it was and put it back
+        // on every exit path (success, verification failure, thrown error).
+        let originalCursor = CGEvent(source: nil)?.location
+        defer { restoreCursor(to: originalCursor) }
+
         let started = Date()
         var attempts = 0
 
@@ -96,7 +108,8 @@ final class MenuBarItemMover: @unchecked Sendable {
                 index: resolvedIndex,
                 items: scan.items,
                 arrow: arrow,
-                separator: separator
+                separator: separator,
+                globalXByID: scan.globalXByID
             )
             var destination = plan.destination
             if attempt > 1 {
@@ -148,6 +161,14 @@ final class MenuBarItemMover: @unchecked Sendable {
 
     private func observedGroup(of item: MenuBarItemSnapshot, arrowMinX: Double) -> MenuBarItemGroup {
         item.observedGroup ?? MenuBarItemIdentity.classify(x: item.x, arrowMinX: arrowMinX)
+    }
+
+    /// Puts the pointer back after an explicit move. Skipped when the user has
+    /// pressed a button meanwhile: warping then would interrupt their input.
+    private func restoreCursor(to point: CGPoint?) {
+        guard let point else { return }
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+        CGWarpMouseCursorPosition(point)
     }
 
     private func postDrag(from: CGPoint, to: CGPoint) {

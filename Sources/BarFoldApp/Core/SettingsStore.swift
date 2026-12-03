@@ -7,6 +7,7 @@ enum SettingsError: LocalizedError, Equatable {
     case unknownKey(String)
     case invalidValue(String, String)
     case invalidHotkey(String)
+    case removed(String)
 
     var errorDescription: String? {
         switch self {
@@ -18,6 +19,8 @@ enum SettingsError: LocalizedError, Equatable {
             return "invalid value for \(key): \(reason)"
         case .invalidHotkey(let reason):
             return "invalid hotkey: \(reason)"
+        case .removed(let reason):
+            return reason
         }
     }
 }
@@ -63,8 +66,8 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(showNewIconHint, forKey: Keys.showNewIconHint) }
     }
 
-    /// New extras are moved into the hidden group on the left, per the user's
-    /// choice. Off by default only if the user turns it off.
+    /// Deprecated compatibility key. Automatic moves were removed in 0.4; the
+    /// value is always false so an old `true` cannot revive the background drag.
     @Published var autoHideNewItems: Bool {
         didSet { defaults.set(autoHideNewItems, forKey: Keys.autoHideNewItems) }
     }
@@ -102,7 +105,10 @@ final class SettingsStore: ObservableObject {
         self.autoCollapseEnabled = defaults.object(forKey: Keys.autoCollapseEnabled) as? Bool ?? true
         self.collapseDelay = defaults.object(forKey: Keys.collapseDelay) as? Double ?? 0.6
         self.showNewIconHint = defaults.object(forKey: Keys.showNewIconHint) as? Bool ?? true
-        self.autoHideNewItems = defaults.object(forKey: Keys.autoHideNewItems) as? Bool ?? true
+        // Ignore any historical `true`: that key used to mean "move new icons
+        // automatically", which no longer exists.
+        self.autoHideNewItems = false
+        defaults.set(false, forKey: Keys.autoHideNewItems)
         self.panelEnabled = defaults.object(forKey: Keys.panelEnabled) as? Bool ?? false
         self.hasCompletedOnboarding = defaults.object(forKey: Keys.hasCompletedOnboarding) as? Bool ?? false
         self.updateAutomatically = defaults.object(forKey: Keys.updateAutomatically) as? Bool ?? true
@@ -199,7 +205,12 @@ final class SettingsStore: ObservableObject {
 
             case "autoHideNewItems":
                 guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
-                if autoHideNewItems != newValue { autoHideNewItems = newValue; changed.append(key) }
+                if newValue {
+                    throw SettingsError.removed("自动移动已移除：新图标只会在箭头菜单提示，点一次才移动。")
+                }
+                // false is accepted as a no-op so old scripts fail only when they
+                // actually ask for the removed behaviour.
+                if autoHideNewItems { autoHideNewItems = false; changed.append(key) }
 
             case "panelEnabled":
                 guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
