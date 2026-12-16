@@ -7,7 +7,8 @@ struct CLI {
     private var jsonOutput = false
     private var humanOutput = false
     private var noColor = false
-    private var timeout: TimeInterval = 3
+    private var timeout: TimeInterval?
+    private var invalidTimeout = false
     private var command: String?
     private var rest: [String] = []
 
@@ -24,9 +25,12 @@ struct CLI {
             case "--no-color":
                 noColor = true
             case "--timeout":
-                if index + 1 < arguments.count, let milliseconds = Double(arguments[index + 1]) {
-                    timeout = max(0.1, milliseconds / 1000)
+                if index + 1 < arguments.count, let milliseconds = Double(arguments[index + 1]),
+                   milliseconds.isFinite, milliseconds > 0, milliseconds <= Double(Int32.max) {
+                    timeout = milliseconds / 1000
                     index += 1
+                } else {
+                    invalidTimeout = true
                 }
             case "--version", "-v":
                 command = "version"
@@ -47,12 +51,15 @@ struct CLI {
     }
 
     func run() -> Int32 {
+        guard !invalidTimeout else {
+            return usageError("--timeout needs a positive number of milliseconds up to \(Int32.max)")
+        }
         switch command {
         case nil, "help":
             printHelp()
             return 0
         case "version":
-            print("barfold 0.1.0")
+            print("barfold \(Self.version)")
             return 0
         case "launch":
             return launchCommand()
@@ -90,6 +97,8 @@ struct CLI {
             return logsCommand()
         case "hover":
             return hoverCommand()
+        case "panel":
+            return panelCommand()
         case "loginitem":
             return subcommandCommand(
                 name: "loginitem",
@@ -132,18 +141,14 @@ struct CLI {
     private func checkCommand(command: String, render: (JSONValue) -> Void) -> Int32 {
         let request = ControlRequest(command: command)
         do {
-            let response = try client().send(request)
-            guard response.ok else {
-                printError(code: response.error?.code ?? "internal_error",
-                           message: response.error?.message ?? "unknown error")
-                return exitCode(for: response.error?.code)
+            let data = try client().checkedData(request)
+            guard let ok = data["ok"]?.boolValue else {
+                throw ControlClientError.decode("Missing \(command) verdict")
             }
-            let data = response.data ?? .null
             if jsonOutput { printData(data) } else { render(data) }
-            return data["ok"]?.boolValue == false ? 4 : 0
+            return ok ? 0 : 4
         } catch {
-            printError(code: "app_unavailable", message: error.localizedDescription)
-            return 3
+            return report(error)
         }
     }
 
@@ -158,48 +163,42 @@ struct CLI {
         default: return usageError("wait needs collapsed or expanded")
         }
 
-        let deadline = Date().addingTimeInterval(timeout)
-        let started = Date()
-        while Date() < deadline {
-            do {
-                let response = try client().send(ControlRequest(command: ControlCommand.status))
-                guard response.ok, let data = response.data,
-                      let collapsed = data["collapsed"]?.boolValue else {
-                    printError(code: response.error?.code ?? "internal_error",
-                               message: response.error?.message ?? "status did not include collapsed")
-                    return exitCode(for: response.error?.code)
+        let started = DispatchTime.now()
+        let connection = client()
+        do {
+            while true {
+                let data = try connection.checkedData(ControlRequest(command: ControlCommand.status))
+                guard let collapsed = data["collapsed"]?.boolValue else {
+                    throw ControlClientError.decode("Status did not include collapsed")
                 }
                 if collapsed == wantedCollapsed,
                    data["layoutSettled"]?.boolValue == true {
                     if jsonOutput {
                         printData(data)
                     } else {
-                        let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+                        let elapsed = (DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
                         print("\(wantedCollapsed ? "已收起" : "已展开") (\(elapsed)ms)")
                     }
                     return 0
                 }
-            } catch {
-                printError(code: "app_unavailable", message: error.localizedDescription)
-                return 3
+                try connection.pauseBeforePoll(0.1)
             }
-            usleep(100_000)
+        } catch {
+            return report(error)
         }
-
-        printError(code: "timeout", message: "did not reach \(wantedCollapsed ? "collapsed" : "expanded") within \(Int(timeout * 1000))ms")
-        return 5
     }
 
-    private func awaitJob(_ jobID: String, verb: String) -> Int32 {
-        let deadline = Date().addingTimeInterval(max(timeout, 45))
+    private func awaitJob(_ jobID: String, verb: String, connection: ControlClient) throws -> Int32 {
         var lastMessage = ""
-        while Date() < deadline {
-            usleep(250_000)
-            guard let poll = try? client().send(ControlRequest(
+        while true {
+            try connection.pauseBeforePoll(0.25)
+            let poll = try connection.checkedData(ControlRequest(
                 command: ControlCommand.itemsJob,
                 arguments: .object(["id": .string(jobID)])
-            )), let job = poll.data?["job"], let state = job["state"]?.stringValue else {
-                continue
+            ))
+            guard let job = poll["job"], job["id"]?.stringValue == jobID,
+                  let state = job["state"]?.stringValue, ["running", "done", "failed"].contains(state) else {
+                throw ControlClientError.decode("Missing or mismatched job status")
             }
             if state == "done" {
                 if jsonOutput {
@@ -222,8 +221,123 @@ struct CLI {
                 FileHandle.standardError.write(Data("… \(message)\n".utf8))
             }
         }
-        printError(code: "timeout", message: "\(verb)任务未在限定时间内结束")
-        return 5
+    }
+
+    private func panelCommand() -> Int32 {
+        switch rest.first {
+        case "present":
+            return simpleCommand(ControlCommand.panelPresent, render: nil)
+        case "close":
+            return simpleCommand(ControlCommand.panelClose, render: nil)
+        case "items":
+            // Reading advertised AX actions is bounded per item; allow the
+            // cold path a little more room than the default 3 s.
+            return perform(
+                ControlRequest(command: ControlCommand.panelItems),
+                render: renderPanelItems,
+                defaultTimeout: 10
+            )
+        case "hold":
+            return perform(
+                ControlRequest(command: ControlCommand.panelHold),
+                render: renderPanelHold
+            )
+        case "activate":
+            return panelActivateCommand()
+        case "action":
+            guard rest.count == 1 || (rest.count == 3 && rest[1] == "--id"
+                  && !rest[2].isEmpty && !rest[2].hasPrefix("--")) else {
+                return usageError("panel action accepts [--id <requestID>]")
+            }
+            let request = ControlRequest(
+                command: ControlCommand.panelAction,
+                arguments: rest.count == 3 ? .object(["id": .string(rest[2])]) : nil
+            )
+            return perform(request, render: renderPanelAction)
+        default:
+            return usageError("panel needs present, close, items, hold, activate, or action")
+        }
+    }
+
+    /// Starts one real AX action through the app's production activation path
+    /// and waits for it to be classified. Observation continues in the app
+    /// after this command returns.
+    private func panelActivateCommand() -> Int32 {
+        guard rest.count >= 2, !rest[1].hasPrefix("--") else {
+            return usageError("panel activate needs an item id from panel items")
+        }
+        let itemID = rest[1]
+        var intent = "press"
+        var cursor = 2
+        while cursor < rest.count {
+            switch rest[cursor] {
+            case "--intent":
+                guard cursor + 1 < rest.count else {
+                    return usageError("--intent needs press or showMenu")
+                }
+                intent = rest[cursor + 1]
+                cursor += 2
+            default:
+                return usageError("unknown option \(rest[cursor])")
+            }
+        }
+        guard intent == "press" || intent == "showMenu" else {
+            return usageError("--intent must be press or showMenu")
+        }
+        let request = ControlRequest(
+            command: ControlCommand.panelActivate,
+            arguments: .object([
+                "item": .string(itemID),
+                "intent": .string(intent),
+            ])
+        )
+        do {
+            let connection = client(defaultTimeout: 15)
+            func matches(_ data: JSONValue) -> Bool {
+                data["id"]?.stringValue == request.id && data["itemID"]?.stringValue == itemID
+                    && data["intent"]?.stringValue == intent
+            }
+            var data = try connection.checkedData(request)
+            guard matches(data), let started = data["started"]?.boolValue else {
+                throw ControlClientError.decode("Missing or mismatched panel activation")
+            }
+            if started {
+                // Only poll the original action. Never reissue panel.activate.
+                repeat {
+                    try connection.pauseBeforePoll(0.05)
+                    data = try connection.checkedData(ControlRequest(
+                        command: ControlCommand.panelAction,
+                        arguments: .object(["id": .string(request.id)])
+                    ))
+                    guard matches(data) else {
+                        throw ControlClientError.decode("Missing or mismatched panel action record")
+                    }
+                } while data["state"]?.stringValue == "running"
+                guard data["state"]?.stringValue == "done" else {
+                    throw ControlClientError.decode("Invalid panel action state")
+                }
+            }
+            guard let result = data["result"], let refused = result["refused"]?.boolValue,
+                  refused || (result["intent"]?.stringValue == intent
+                    && ["sent", "maybeSent", "notSent"].contains(result["send"]?.stringValue ?? "")) else {
+                throw ControlClientError.decode("Incomplete panel action result")
+            }
+            return printPanelActivationResult(result)
+        } catch {
+            return report(error)
+        }
+    }
+
+    /// Prints the structured send result and maps it to an exit code:
+    /// `sent`/`maybeSent` exit 0; a refusal or `notSent` exit 4.
+    private func printPanelActivationResult(_ result: JSONValue) -> Int32 {
+        if jsonOutput {
+            printData(result)
+        } else {
+            renderPanelActivationResult(result)
+        }
+        if result["refused"]?.boolValue == true { return 4 }
+        return result["send"]?.stringValue == "notSent" ? 4 : 0
     }
 
     private func settingsCommand() -> Int32 {
@@ -380,18 +494,7 @@ struct CLI {
     }
 
     private func itemsUndoCommand() -> Int32 {
-        do {
-            let response = try client().send(ControlRequest(command: ControlCommand.itemsUndo))
-            guard response.ok, let jobID = response.data?["job"]?["id"]?.stringValue else {
-                printError(code: response.error?.code ?? "internal_error",
-                           message: response.error?.message ?? "nothing to undo")
-                return exitCode(for: response.error?.code)
-            }
-            return awaitJob(jobID, verb: "撤销")
-        } catch {
-            printError(code: "app_unavailable", message: error.localizedDescription)
-            return 3
-        }
+        performJob(ControlRequest(command: ControlCommand.itemsUndo), verb: "撤销")
     }
 
     /// Starts a move and polls the job. The drag takes about a second, and a cold
@@ -445,18 +548,19 @@ struct CLI {
                 "before": before.map { .string($0) } ?? .null,
             ])
         )
-        do {
-            let response = try client().send(request)
-            guard response.ok, let jobID = response.data?["job"]?["id"]?.stringValue else {
-                printError(code: response.error?.code ?? "internal_error",
-                           message: response.error?.message ?? "items.move did not return a job")
-                return exitCode(for: response.error?.code)
-            }
+        return performJob(request, verb: "移动")
+    }
 
-            return awaitJob(jobID, verb: "移动")
+    private func performJob(_ request: ControlRequest, verb: String) -> Int32 {
+        let connection = client(defaultTimeout: 45)
+        do {
+            let data = try connection.checkedData(request)
+            guard let jobID = data["job"]?["id"]?.stringValue, !jobID.isEmpty else {
+                throw ControlClientError.decode("\(request.command) did not return a job")
+            }
+            return try awaitJob(jobID, verb: verb, connection: connection)
         } catch {
-            printError(code: "app_unavailable", message: error.localizedDescription)
-            return 3
+            return report(error)
         }
     }
 
@@ -536,19 +640,51 @@ struct CLI {
 
     // MARK: - Plumbing
 
-    private func client() -> ControlClient {
-        ControlClient(timeout: max(3, timeout))
+    /// The packaged helper follows its own bundle, not the working directory
+    /// or a separately installed copy. SwiftPM builds use the checkout's file.
+    private static var version: String {
+        guard let executable = Bundle.main.executableURL else { return "unknown" }
+        var directory = executable.resolvingSymlinksInPath().deletingLastPathComponent()
+        let file: URL
+        if directory.lastPathComponent == "Helpers" {
+            file = directory.deletingLastPathComponent().appendingPathComponent("Resources/version.txt")
+        } else {
+            while directory.lastPathComponent != ".build", directory.path != "/" {
+                directory.deleteLastPathComponent()
+            }
+            guard directory.lastPathComponent == ".build" else { return "unknown" }
+            file = directory.deletingLastPathComponent().appendingPathComponent("version.txt")
+        }
+        guard let value = try? String(contentsOf: file, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return "unknown" }
+        return value
     }
 
-    private func perform(_ request: ControlRequest, render: ((JSONValue) -> Void)?) -> Int32 {
+    private func client(defaultTimeout: TimeInterval = 3) -> ControlClient {
+        ControlClient(timeout: timeout ?? defaultTimeout)
+    }
+
+    private func report(_ error: Error) -> Int32 {
+        let code: String
+        switch error {
+        case let failure as ControlError:
+            printError(code: failure.code, message: failure.message)
+            return exitCode(for: failure.code)
+        case ControlClientError.appUnavailable: code = ControlErrorCode.appUnavailable
+        case ControlClientError.timeout: code = ControlErrorCode.timeout
+        default: code = ControlErrorCode.internalError
+        }
+        printError(code: code, message: error.localizedDescription)
+        return exitCode(for: code)
+    }
+
+    private func perform(
+        _ request: ControlRequest,
+        render: ((JSONValue) -> Void)?,
+        defaultTimeout: TimeInterval = 3
+    ) -> Int32 {
         do {
-            let response = try client().send(request)
-            guard response.ok else {
-                printError(code: response.error?.code ?? "internal_error",
-                           message: response.error?.message ?? "unknown error")
-                return exitCode(for: response.error?.code)
-            }
-            let data = response.data ?? .null
+            let data = try client(defaultTimeout: defaultTimeout).checkedData(request)
             if jsonOutput {
                 printData(data)
             } else if let render {
@@ -560,8 +696,7 @@ struct CLI {
             }
             return 0
         } catch {
-            printError(code: "app_unavailable", message: error.localizedDescription)
-            return 3
+            return report(error)
         }
     }
 
@@ -769,6 +904,49 @@ struct CLI {
         if let detail = data["detail"]?.stringValue { print(detail) }
     }
 
+    private func renderPanelItems(_ data: JSONValue) {
+        let items = data["items"]?.arrayValue ?? []
+        let counts = data["counts"]?.objectValue
+        print("面板条目  共 \(items.count)  可操作 \(int(counts?["actionable"]))  禁用 \(int(counts?["disabled"]))  surfaceHold=\(data["surfaceHold"]?.stringValue ?? "none")")
+        for item in items {
+            let state = item["actionable"]?.boolValue == true ? "可操作" : "禁用"
+            let actions = item["advertisedActions"]?.arrayValue?
+                .compactMap(\.stringValue)
+                .joined(separator: ",") ?? "?"
+            let reason = item["reason"]?.stringValue.map { "  reason=\($0)" } ?? ""
+            print("  \(state)  \(item["name"]?.stringValue ?? "?")  [\(item["id"]?.stringValue ?? "?")]  \(actions)\(reason)")
+        }
+    }
+
+    private func renderPanelHold(_ data: JSONValue) {
+        print("surfaceHold = \(data["state"]?.stringValue ?? "?")")
+        if let target = data["target"]?.objectValue {
+            print("target = \(target["bundleID"]?.stringValue ?? "?")  pid \(target["pid"]?.intValue ?? 0)")
+        }
+        print("canDeclareClosed = \(data["canDeclareClosed"]?.boolValue == true ? "yes" : "no")")
+    }
+
+    private func renderPanelAction(_ data: JSONValue) {
+        if let result = data["result"] {
+            renderPanelActivationResult(result)
+            return
+        }
+        print("state = \(data["state"]?.stringValue ?? "?")")
+    }
+
+    private func renderPanelActivationResult(_ result: JSONValue) {
+        if result["refused"]?.boolValue == true {
+            print("拒绝  \(result["code"]?.stringValue ?? "?")  \(result["message"]?.stringValue ?? "")")
+            return
+        }
+        let hold = result["surfaceHold"]?.boolValue == true ? "pendingUnproven" : "none"
+        print("动作  \(result["intent"]?.stringValue ?? "?") → \(result["action"]?.stringValue ?? "?")")
+        print("发送  \(result["send"]?.stringValue ?? "?")  surfaceHold=\(hold)")
+        if let code = result["code"]?.stringValue {
+            print("错误  \(code)  \(result["message"]?.stringValue ?? "")")
+        }
+    }
+
     private func renderSettings(_ data: JSONValue) {
         guard let object = data.objectValue else {
             printData(data)
@@ -829,6 +1007,12 @@ struct CLI {
           barfold settings set hoverEnabled=false hoverDelay=0.3
           barfold hotkey get | set <combo> | clear
           barfold hover simulate --duration 400
+          barfold panel present | close
+          barfold panel items
+          barfold panel hold
+          barfold panel activate <itemID> [--intent press|showMenu]
+            activate 会向真实目标应用发送一次真实 AX 动作，可能打开真实的菜单或窗口。
+          barfold panel action [--id <requestID>]
           barfold engine list | select <auto|lengthSpacer|unsupported>
           barfold items list [--json]
           barfold items move <id...> --group visible|hidden [--before <id>] [--index N]

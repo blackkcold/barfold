@@ -85,12 +85,15 @@ if [ "${BARFOLD_CONFIRM_SIGNING:-}" != "1" ]; then
     exit 2
 fi
 
-if [ -f "${SIGNING_DIR}/BarFold.p12" ]; then
-    echo "❌ ${SIGNING_DIR}/BarFold.p12 already exists." >&2
-    echo "   Never regenerate a fixed identity: it resets TCC, notifications and login-item approvals." >&2
-    exit 1
-fi
+for name in BarFold.p12 BarFold.p12.password BarFold.key BarFold.crt Sparkle.edseed Sparkle.public-key; do
+    if [ -e "$SIGNING_DIR/$name" ] || [ -L "$SIGNING_DIR/$name" ]; then
+        echo "❌ $name already exists. Restore the existing identity; do not regenerate it." >&2
+        exit 1
+    fi
+done
 
+set +x
+umask 077
 mkdir -p "${SIGNING_DIR}"
 chmod 700 "${SIGNING_DIR}"
 
@@ -123,8 +126,7 @@ openssl req -new -x509 \
     -config "$CONFIG_FILE" \
     -extensions v3_codesign >/dev/null 2>&1
 
-P12_PASSWORD="$(openssl rand -hex 24)"
-printf '%s' "$P12_PASSWORD" > "${SIGNING_DIR}/BarFold.p12.password"
+openssl rand -hex 24 | tr -d '\n' > "${SIGNING_DIR}/BarFold.p12.password"
 chmod 600 "${SIGNING_DIR}/BarFold.p12.password"
 
 openssl pkcs12 -export \
@@ -132,17 +134,16 @@ openssl pkcs12 -export \
     -inkey "${SIGNING_DIR}/BarFold.key" \
     -in "${SIGNING_DIR}/BarFold.crt" \
     -name "${SIGN_IDENTITY}" \
-    -passout "pass:${P12_PASSWORD}" >/dev/null 2>&1
+    -passout "file:${SIGNING_DIR}/BarFold.p12.password" >/dev/null 2>&1
 chmod 600 "${SIGNING_DIR}/BarFold.p12"
 
 # The p12 contains the private key; the raw key is no longer needed.
 rm -f "${SIGNING_DIR}/BarFold.key"
 
 echo "🔐 Generating Sparkle EdDSA seed and deriving its public key..."
-SEED="$(openssl rand -base64 32)"
-printf '%s' "$SEED" > "${SIGNING_DIR}/Sparkle.edseed"
+openssl rand -base64 32 | tr -d '\n' > "${SIGNING_DIR}/Sparkle.edseed"
 chmod 600 "${SIGNING_DIR}/Sparkle.edseed"
-PUBLIC_KEY="$(swift "${PROJECT_DIR}/scripts/eddsa-public-key.swift" "$SEED")"
+PUBLIC_KEY="$(swift "${PROJECT_DIR}/scripts/eddsa-public-key.swift" < "${SIGNING_DIR}/Sparkle.edseed")"
 printf '%s' "$PUBLIC_KEY" > "${SIGNING_DIR}/Sparkle.public-key"
 chmod 600 "${SIGNING_DIR}/Sparkle.public-key"
 
@@ -164,7 +165,7 @@ Next — protect the material in 1Password (required):
      Put the public key in the note.
   3. Back up both items to a second vault / offline location.
   4. After the backup, delete the local secret files and materialize them with
-     `op read` before each signed build. Never commit them.
+      the op read command before each signed build. Never commit them.
 
 Build a signed app:
   scripts/build.sh --local-signed

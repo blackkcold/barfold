@@ -3,7 +3,7 @@ import ApplicationServices
 import BarFoldProtocol
 
 /// Result of one read-only scan of the menu bar extras.
-struct MenuBarCatalogScan: Sendable {
+struct MenuBarCatalogScan: @unchecked Sendable {
     var axTrusted: Bool
     var items: [MenuBarItemSnapshot]
     /// Raw AX global frame per item, aligned by index with `items`. An array is
@@ -13,6 +13,17 @@ struct MenuBarCatalogScan: Sendable {
     /// Raw AX global x per stable item id. Kept for the explicit move geometry
     /// and out of the public Codable snapshot so old snapshots keep decoding.
     var globalXByID: [String: Double]
+    /// Owning process per item, aligned by index.
+    var pids: [Int32]
+    /// Exact AX objects read by this scan, aligned by index.
+    var elements: [AXUIElement]
+    /// Owning process launch date, aligned by index.
+    var launchDates: [Date?]
+    /// Scan completeness evidence. These are the only way a scan may prove
+    /// that "no items" is a real empty result instead of unreadable AX data.
+    var timedOutApps: Int
+    var failedApps: Int
+    var unreadableItems: Int
     var arrowMinX: Double?
     var collapsed: Bool
     var scannedApps: Int
@@ -79,6 +90,12 @@ final class MenuBarItemCatalog: @unchecked Sendable {
                 items: [],
                 globalFrames: [],
                 globalXByID: [:],
+                pids: [],
+                elements: [],
+                launchDates: [],
+                timedOutApps: 0,
+                failedApps: 0,
+                unreadableItems: 0,
                 arrowMinX: arrowRelativeX,
                 collapsed: collapsed,
                 scannedApps: 0,
@@ -88,6 +105,9 @@ final class MenuBarItemCatalog: @unchecked Sendable {
 
         let ownPID = getpid()
         var raw: [RawItem] = []
+        var timedOutApps = 0
+        var failedApps = 0
+        var unreadableItems = 0
 
         // Background-only processes and nested XPC helpers cannot own a status
         // item; probing every one of them cost ~6 s per scan on this machine.
@@ -105,14 +125,37 @@ final class MenuBarItemCatalog: @unchecked Sendable {
             // Control Center hosts every system extra and answers slower than a
             // normal app, so it gets a wider budget than the generic probe.
             let isSystemHost = app.bundleIdentifier == Self.systemBundleID
-            let (extras, _) = extrasMenuBar(for: pid, timeout: isSystemHost ? 0.5 : nil)
-            guard let extras else { continue }
+            let (extras, error) = extrasMenuBar(for: pid, timeout: isSystemHost ? 0.5 : nil)
+            guard let extras else {
+                switch error {
+                case .noValue, .attributeUnsupported:
+                    // This app genuinely has no extras menu bar.
+                    break
+                case .cannotComplete:
+                    timedOutApps += 1
+                default:
+                    failedApps += 1
+                }
+                continue
+            }
             let bundleID = app.bundleIdentifier ?? "pid:\(pid)"
             let isSystem = bundleID == Self.systemBundleID
-            for element in children(of: extras) {
-                guard Self.string(element, kAXRoleAttribute) == (kAXMenuBarItemRole as String),
-                      let frame = Self.frame(of: element),
-                      frame.width > 2, frame.height > 2 else { continue }
+            // A children read failure must never collapse into "no items".
+            guard let children = childrenResult(of: extras) else {
+                failedApps += 1
+                continue
+            }
+            for element in children {
+                guard let role = Self.stringResult(element, kAXRoleAttribute) else {
+                    unreadableItems += 1
+                    continue
+                }
+                guard role == (kAXMenuBarItemRole as String) else { continue }
+                guard let frame = Self.frame(of: element),
+                      frame.width > 2, frame.height > 2 else {
+                    unreadableItems += 1
+                    continue
+                }
                 raw.append(RawItem(
                     pid: pid,
                     bundleID: bundleID,
@@ -122,7 +165,9 @@ final class MenuBarItemCatalog: @unchecked Sendable {
                     detail: Self.string(element, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines),
                     appName: app.localizedName ?? bundleID,
                     frame: frame,
-                    relativeX: MenuBarCoordinates.relativeX(frame.minX, screens: screens)
+                    relativeX: MenuBarCoordinates.relativeX(frame.minX, screens: screens),
+                    element: element,
+                    launchDate: app.launchDate
                 ))
             }
         }
@@ -177,6 +222,12 @@ final class MenuBarItemCatalog: @unchecked Sendable {
             items: items,
             globalFrames: globalFrames,
             globalXByID: globalXByID,
+            pids: raw.map(\.pid),
+            elements: raw.map(\.element),
+            launchDates: raw.map(\.launchDate),
+            timedOutApps: timedOutApps,
+            failedApps: failedApps,
+            unreadableItems: unreadableItems,
             arrowMinX: arrowRelativeX,
             collapsed: collapsed,
             scannedApps: apps.count,
@@ -286,6 +337,101 @@ final class MenuBarItemCatalog: @unchecked Sendable {
         var appName: String
         var frame: CGRect
         var relativeX: Double
+        var element: AXUIElement
+        var launchDate: Date?
+    }
+
+    enum ProcessInstanceStatus: Sendable, Equatable {
+        case same
+        case exited
+        case unknown
+    }
+
+    nonisolated static func processInstanceStatus(
+        pid: Int32,
+        bundleID: String,
+        launchDate: Date?
+    ) -> ProcessInstanceStatus {
+        guard pid > 0, let app = NSRunningApplication(processIdentifier: pid),
+              !app.isTerminated,
+              (app.bundleIdentifier ?? "pid:\(pid)") == bundleID else {
+            return .exited
+        }
+        return launchDateMatch(recorded: launchDate, current: app.launchDate)
+    }
+
+    /// Compares the launch date recorded by a scan with the live process.
+    ///
+    /// A missing launch date on both sides is not evidence of a replacement:
+    /// the pid and bundle id already matched, and agent-style status items
+    /// (TextInputMenuAgent, LaunchServices helpers, a second OneDrive instance)
+    /// report `nil` for their whole lifetime. Treating that as `.unknown` made
+    /// every snapshot containing one of them look permanently stale, so the
+    /// panel locked itself right after a successful read.
+    nonisolated static func launchDateMatch(
+        recorded: Date?,
+        current: Date?
+    ) -> ProcessInstanceStatus {
+        switch (recorded, current) {
+        case (nil, nil):
+            return .same
+        case let (recorded?, current?):
+            return abs(current.timeIntervalSince(recorded)) < 0.5 ? .same : .exited
+        default:
+            return .unknown
+        }
+    }
+
+    /// One menu bar item re-read from a pinned process.
+    struct MenuBarExtraTarget: @unchecked Sendable {
+        var pid: Int32
+        var bundleID: String
+        var identifier: String
+        var title: String
+        var detail: String
+        var frame: CGRect
+        var element: AXUIElement
+    }
+
+    enum MenuBarPinnedExtras {
+        case items([MenuBarExtraTarget])
+        case processMissing
+        case permissionDenied
+        case unavailable
+    }
+
+    func pinnedExtras(bundleID: String, pid: Int32) -> MenuBarPinnedExtras {
+        guard AXIsProcessTrusted() else { return .permissionDenied }
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+              (app.bundleIdentifier ?? "pid:\(pid)") == bundleID else {
+            return .processMissing
+        }
+        let (extras, error) = extrasMenuBar(for: pid, timeout: 0.15)
+        guard let extras else {
+            switch error {
+            case .apiDisabled: return .permissionDenied
+            case .noValue, .attributeUnsupported: return .items([])
+            default: return .unavailable
+            }
+        }
+        AXUIElementSetMessagingTimeout(extras, 0.15)
+        guard let children = childrenResult(of: extras) else { return .unavailable }
+        var targets: [MenuBarExtraTarget] = []
+        for element in children {
+            guard Self.string(element, kAXRoleAttribute) == (kAXMenuBarItemRole as String),
+                  let frame = Self.frame(of: element),
+                  frame.width > 2, frame.height > 2 else { continue }
+            targets.append(MenuBarExtraTarget(
+                pid: pid,
+                bundleID: bundleID,
+                identifier: MenuBarItemIdentity.sanitize(Self.string(element, kAXIdentifierAttribute)),
+                title: Self.string(element, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines),
+                detail: Self.string(element, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines),
+                frame: frame,
+                element: element
+            ))
+        }
+        return .items(targets)
     }
 
     private func extrasMenuBar(for pid: pid_t, timeout: Float? = nil) -> (AXUIElement?, AXError) {
@@ -322,8 +468,15 @@ final class MenuBarItemCatalog: @unchecked Sendable {
     }
 
     private func children(of element: AXUIElement) -> [AXUIElement] {
-        guard let raw = Self.attribute(element, kAXChildrenAttribute) else { return [] }
-        return (raw as? [AXUIElement]) ?? []
+        childrenResult(of: element) ?? []
+    }
+
+    private func childrenResult(of element: AXUIElement) -> [AXUIElement]? {
+        var raw: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &raw)
+        guard error == .success else { return nil }
+        guard let raw, let children = raw as? [AXUIElement] else { return nil }
+        return children
     }
 
     private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -334,6 +487,12 @@ final class MenuBarItemCatalog: @unchecked Sendable {
 
     private static func string(_ element: AXUIElement, _ key: String) -> String {
         guard let raw = attribute(element, key), CFGetTypeID(raw) == CFStringGetTypeID() else { return "" }
+        return (raw as! CFString) as String
+    }
+
+    /// Role/identifier reads need to distinguish "empty string" from "unreadable".
+    private static func stringResult(_ element: AXUIElement, _ key: String) -> String? {
+        guard let raw = attribute(element, key), CFGetTypeID(raw) == CFStringGetTypeID() else { return nil }
         return (raw as! CFString) as String
     }
 

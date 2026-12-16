@@ -67,3 +67,86 @@ public struct AutoCollapseStateMachine: Sendable {
         return false
     }
 }
+
+// MARK: - Expansion origin + auto-collapse arming
+
+/// Where one expansion came from. Auto-collapse may only be armed by a gesture
+/// the user made (hover, arrow click, hotkey, menu). A panel transaction, a CLI
+/// command, a settings toggle or a lifecycle restore must never create an
+/// arming the user did not ask for — otherwise a bar the user never opened
+/// folds on its own after the panel closes.
+public enum ExpansionOrigin: String, Sendable, Equatable {
+    case userInitiated
+    case panelTransaction
+    case startupRestore
+    case cli
+    case settings
+
+    /// The fold request's reason string is the origin marker used everywhere
+    /// else, so this is the single place that maps it. Anything unlisted is
+    /// treated like a lifecycle restore: it never arms.
+    public static func resolve(reason: String) -> ExpansionOrigin {
+        switch reason {
+        case "click", "hover", "hotkey", "menu", "hover-simulate":
+            return .userInitiated
+        case "panel-transaction":
+            return .panelTransaction
+        case "cli", "items.move", "items.move.restore", "selftest", "selftest-restore":
+            return .cli
+        case "settings", "panel-keep-expanded":
+            return .settings
+        default:
+            return .startupRestore
+        }
+    }
+}
+
+/// The arming step that follows one fold-state change.
+public enum AutoCollapseArmingAction: Sendable, Equatable {
+    case arm
+    case disarm
+    /// Leave the current arming alone: neither create one nor clear it.
+    case unchanged
+}
+
+public enum AutoCollapseArmingPolicy {
+    /// One decision for every fold-state change. A fold always disarms. An
+    /// expansion arms only for a user gesture; a panel transaction preserves
+    /// whatever the user had already asked for.
+    ///
+    /// `unprovenSurfaceHold` outranks the origin. While an action's native
+    /// surface may still be open, no fold-state change may leave auto-collapse
+    /// armed: a settings/startup-restore expansion resolves to `.unchanged`
+    /// everywhere else, and that is exactly how an old arming survived the
+    /// panel closing and folded a bar whose menu was never proven closed.
+    public static func action(
+        collapsed: Bool,
+        origin: ExpansionOrigin,
+        unprovenSurfaceHold: Bool = false
+    ) -> AutoCollapseArmingAction {
+        if unprovenSurfaceHold { return .disarm }
+        if collapsed { return .disarm }
+        switch origin {
+        case .userInitiated:
+            return .arm
+        case .panelTransaction:
+            // The panel only restores an expansion it folded for a read. It
+            // must not create an arming (the user never asked to expand) and
+            // must not clear one the user already asked for.
+            return .unchanged
+        case .startupRestore, .cli, .settings:
+            return .unchanged
+        }
+    }
+
+    public static func arming(
+        _ action: AutoCollapseArmingAction,
+        wasArmed: Bool
+    ) -> Bool {
+        switch action {
+        case .arm: return true
+        case .disarm: return false
+        case .unchanged: return wasArmed
+        }
+    }
+}

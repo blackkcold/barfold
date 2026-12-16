@@ -2,6 +2,12 @@ import AppKit
 import BarFoldProtocol
 
 extension NSScreen {
+    /// The display id the window server uses. This is the identity that AX
+    /// frames and `CGMainDisplayID()` are expressed against.
+    var barFoldDisplayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
     var barFoldDescriptor: ScreenDescriptor {
         ScreenDescriptor(
             name: localizedName,
@@ -18,7 +24,9 @@ extension NSScreen {
                 height: Double(visibleFrame.height)
             ),
             safeAreaTop: Double(safeAreaInsets.top),
-            isMain: self == NSScreen.main,
+            // "Main" for AX/CG coordinate purposes is the CG main display,
+            // not whichever screen currently owns the key window.
+            isMain: barFoldDisplayID == CGMainDisplayID(),
             backingScale: Double(backingScaleFactor)
         )
     }
@@ -33,8 +41,16 @@ enum ScreenMapping {
         Double(NSStatusBar.system.thickness)
     }
 
+    /// The display returned by `CGMainDisplayID()`. Its top-left is the origin
+    /// of AX global coordinates, regardless of what `NSScreen.main` reports.
+    static var primaryScreen: NSScreen? {
+        let mainID = CGMainDisplayID()
+        return NSScreen.screens.first { $0.barFoldDisplayID == mainID }
+            ?? NSScreen.screens.first
+    }
+
     static var mainScreenHeight: Double {
-        Double(NSScreen.screens.first(where: { $0 == NSScreen.main })?.frame.height ?? 0)
+        Double(primaryScreen?.frame.height ?? 0)
     }
 
     static func coreGraphicsRect(from window: NSWindow) -> Rect {

@@ -64,7 +64,9 @@ enum NotchScreenReader {
 
     /// Places the panel directly below the menu bar, centered on the notch, and
     /// clamps it inside the screen. The returned frame never covers the menu
-    /// bar and never crosses the usable bottom inset.
+    /// bar and keeps the edge inset plus `bottomSlack` above the usable bottom,
+    /// so a tall request can never make the panel read as touching the display
+    /// edge.
     static func panelFrame(for geometry: NotchPanelGeometry, contentSize: CGSize) -> NSRect {
         let screenFrame = geometry.screenFrame
         let maxWidth = max(1, screenFrame.width - edgeInset * 2)
@@ -72,7 +74,10 @@ enum NotchScreenReader {
 
         let top = geometry.metrics.bottom - menuBarGap
         let bottom = lowestPanelY(on: geometry)
-        let maxHeight = max(1, top - bottom)
+        let maxHeight = max(
+            1,
+            top - bottom - NotchPanelGridLayout.bottomSlack
+        )
         let height = min(max(1, contentSize.height), maxHeight)
 
         let centerX = (geometry.metrics.left + geometry.metrics.right) / 2
@@ -90,10 +95,6 @@ enum NotchScreenReader {
             width: metrics.width,
             height: max(0, metrics.top - metrics.bottom)
         )
-    }
-
-    static func screen(containing point: NSPoint) -> NSScreen? {
-        return NSScreen.screens.first { $0.frame.contains(point) }
     }
 
     private static func lowestPanelY(on screen: NSScreen) -> CGFloat {

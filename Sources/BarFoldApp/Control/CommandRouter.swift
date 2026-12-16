@@ -47,11 +47,22 @@ final class CommandRouter {
     /// Injected by MenuController. A still-tracked menu must never overlap a drag.
     var isMenuOpen: () -> Bool = { false }
 
-    var onSetCollapsed: ((Bool, String) -> Void)?
-    var onToggle: ((String) -> Void)?
+    var onSetCollapsed: ((Bool, String) -> FoldRequestResult)?
+    var onToggle: ((String) -> FoldRequestResult)?
     var onQuit: (() -> Void)?
     var onHotkeyChanged: (() -> Void)?
     var onHoverSimulate: ((Int) -> Void)?
+    /// Explicit shelf entry for the CLI. Returns the coordinator diagnostic
+    /// snapshot (counts and stable codes only).
+    var onPanelPresent: (() -> JSONValue?)?
+    var onPanelClose: (() -> JSONValue?)?
+    /// Read-only open-panel snapshot for `panel.items`.
+    var onPanelItems: (() -> Result<JSONValue, ControlError>)?
+    /// Starts one production-path activation; the request id identifies the
+    /// result record the client polls with `panel.action`.
+    var onPanelActivate: ((String, FoldedPanelActionIntent, String) -> Result<JSONValue, ControlError>)?
+    var onPanelActionStatus: ((String?) -> JSONValue)?
+    var onPanelHold: (() -> JSONValue)?
     var onOpenSettings: ((String?) -> Void)?
     var loginItemStatus: (() -> JSONValue)?
     var onLoginItemChange: ((Bool) -> Result<JSONValue, Error>)?
@@ -110,22 +121,31 @@ final class CommandRouter {
             guard statusItems.engine.isAvailable else {
                 return failure(id, command, ControlErrorCode.engineUnavailable, capability.detail)
             }
-            onSetCollapsed?(true, "cli")
-            return success(id, command, probe.statusData())
+            return foldResponse(
+                id,
+                command,
+                onSetCollapsed?(true, "cli") ?? .failed
+            )
 
         case ControlCommand.expand:
             guard statusItems.engine.isAvailable else {
                 return failure(id, command, ControlErrorCode.engineUnavailable, capability.detail)
             }
-            onSetCollapsed?(false, "cli")
-            return success(id, command, probe.statusData())
+            return foldResponse(
+                id,
+                command,
+                onSetCollapsed?(false, "cli") ?? .failed
+            )
 
         case ControlCommand.toggle:
             guard statusItems.engine.isAvailable else {
                 return failure(id, command, ControlErrorCode.engineUnavailable, capability.detail)
             }
-            onToggle?("cli")
-            return success(id, command, probe.statusData())
+            return foldResponse(
+                id,
+                command,
+                onToggle?("cli") ?? .failed
+            )
 
         case ControlCommand.probe:
             return success(id, command, probe.probeData())
@@ -137,6 +157,69 @@ final class CommandRouter {
             let duration = max(0, min(5000, request.arguments?["durationMs"]?.intValue ?? 400))
             onHoverSimulate(duration)
             return success(id, command, probe.statusData())
+
+        case ControlCommand.panelPresent:
+            guard let onPanelPresent else {
+                return failure(id, command, ControlErrorCode.unsupported, "Panel is unavailable")
+            }
+            return success(id, command, onPanelPresent() ?? .object([:]))
+
+        case ControlCommand.panelClose:
+            guard let onPanelClose else {
+                return failure(id, command, ControlErrorCode.unsupported, "Panel is unavailable")
+            }
+            return success(id, command, onPanelClose() ?? .object([:]))
+
+        case ControlCommand.panelItems:
+            guard let onPanelItems else {
+                return failure(id, command, ControlErrorCode.unsupported, "Panel is unavailable")
+            }
+            switch onPanelItems() {
+            case .success(let data):
+                return success(id, command, data)
+            case .failure(let error):
+                return failure(id, command, error.code, error.message)
+            }
+
+        case ControlCommand.panelActivate:
+            guard let onPanelActivate else {
+                return failure(id, command, ControlErrorCode.unsupported, "Panel is unavailable")
+            }
+            let arguments = request.arguments?.objectValue
+            guard let itemID = arguments?["item"]?.stringValue, !itemID.isEmpty else {
+                return failure(
+                    id, command,
+                    ControlErrorCode.invalidArgument,
+                    "panel.activate needs an item id from panel.items"
+                )
+            }
+            let rawIntent = arguments?["intent"]?.stringValue
+                ?? FoldedPanelControlIntent.press.rawValue
+            guard let intent = FoldedPanelControlIntent(rawValue: rawIntent)?.actionIntent else {
+                return failure(
+                    id, command,
+                    ControlErrorCode.invalidArgument,
+                    "panel.activate intent must be press or showMenu"
+                )
+            }
+            switch onPanelActivate(itemID, intent, id) {
+            case .success(let data):
+                return success(id, command, data)
+            case .failure(let error):
+                return failure(id, command, error.code, error.message)
+            }
+
+        case ControlCommand.panelAction:
+            guard let onPanelActionStatus else {
+                return failure(id, command, ControlErrorCode.unsupported, "Panel is unavailable")
+            }
+            return success(id, command, onPanelActionStatus(request.arguments?["id"]?.stringValue))
+
+        case ControlCommand.panelHold:
+            guard let onPanelHold else {
+                return failure(id, command, ControlErrorCode.unsupported, "Panel is unavailable")
+            }
+            return success(id, command, onPanelHold())
 
         case ControlCommand.settingsGet:
             return success(id, command, settings.snapshot)
@@ -367,6 +450,36 @@ final class CommandRouter {
         .failure(id: id, command: command, code: code, message: message)
     }
 
+    private func foldResponse(
+        _ id: String,
+        _ command: String,
+        _ result: FoldRequestResult
+    ) -> ControlResponse {
+        switch result {
+        case .applied:
+            return success(id, command, probe.statusData())
+        case .blockedByPendingAction:
+            return failure(
+                id,
+                command,
+                ControlErrorCode.conflict,
+                L10n.t(
+                    "图标动作正在处理，完成前不能折叠。",
+                    "The icon action is still being processed; folding is unavailable until it finishes."
+                )
+            )
+        case .engineUnavailable:
+            return failure(id, command, ControlErrorCode.engineUnavailable, capability.detail)
+        case .failed:
+            return failure(
+                id,
+                command,
+                ControlErrorCode.internalError,
+                L10n.t("折叠/展开操作失败", "The fold/expand operation failed")
+            )
+        }
+    }
+
     private func settingsPatch(from arguments: JSONValue?) -> JSONValue? {
         guard let object = arguments?.objectValue else { return nil }
         if let patch = object["patch"] { return patch }
@@ -417,7 +530,7 @@ final class CommandRouter {
         let wasCollapsed = statusItems.isCollapsed
         let job = MenuBarMoveJob(ids: ids, group: group, index: index, before: before, steps: steps)
         moveJob = job
-        onSetCollapsed?(false, "items.move")
+        _ = onSetCollapsed?(false, "items.move")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.startMove(job: job, wasCollapsed: wasCollapsed)
         }
@@ -703,8 +816,7 @@ final class CommandRouter {
                         }
                     }
                     await MainActor.run {
-                        job.succeed()
-                        router.restoreCollapse(wasCollapsed)
+                        router.succeedAndRestore(job, wasCollapsed: wasCollapsed)
                     }
                     return
                 }
@@ -750,8 +862,7 @@ final class CommandRouter {
                 await MainActor.run { job.setSteps(steps) }
                 if steps.isEmpty {
                     await MainActor.run {
-                        job.succeed()
-                        router.restoreCollapse(wasCollapsed)
+                        router.succeedAndRestore(job, wasCollapsed: wasCollapsed)
                     }
                     return
                 }
@@ -771,8 +882,7 @@ final class CommandRouter {
                     }
                 }
                 await MainActor.run {
-                    job.succeed()
-                    router.restoreCollapse(wasCollapsed)
+                    router.succeedAndRestore(job, wasCollapsed: wasCollapsed)
                 }
             } catch {
                 let code: String
@@ -794,14 +904,38 @@ final class CommandRouter {
         }
     }
 
-    private func restoreCollapse(_ wasCollapsed: Bool) {
-        guard wasCollapsed else { return }
-        onSetCollapsed?(true, "items.move.restore")
+    @discardableResult
+    private func restoreCollapse(_ wasCollapsed: Bool) -> FoldRequestResult {
+        guard wasCollapsed else { return .applied }
+        return onSetCollapsed?(true, "items.move.restore") ?? .engineUnavailable
+    }
+
+    /// A move is only fully successful if the bar also returns to its prior
+    /// folded state. The AX dispatch gate may refuse that fold; the job must
+    /// report the conflict instead of claiming an untouched success.
+    private func succeedAndRestore(_ job: MenuBarMoveJob, wasCollapsed: Bool) {
+        job.succeed()
+        switch restoreCollapse(wasCollapsed) {
+        case .applied:
+            break
+        case .blockedByPendingAction:
+            job.fail(
+                code: ControlErrorCode.conflict,
+                message: "图标已移动，但图标动作仍在处理，菜单栏未恢复折叠"
+            )
+        case .engineUnavailable, .failed:
+            job.fail(
+                code: ControlErrorCode.engineUnavailable,
+                message: "图标已移动，但菜单栏未能恢复折叠"
+            )
+        }
     }
 
     /// AppKit rectangles are bottom-left based; CGEvent and AX use top-left.
+    /// The origin is the display returned by `CGMainDisplayID()`, which is not
+    /// necessarily `NSScreen.screens.first` when window focus is elsewhere.
     private func cgRect(_ frame: NSRect) -> Rect {
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let primaryHeight = ScreenMapping.mainScreenHeight
         return Rect(
             x: Double(frame.minX),
             y: Double(primaryHeight - frame.maxY),
@@ -879,7 +1013,7 @@ final class CommandRouter {
         let original = statusItems.isCollapsed
         var checks: [EngineCheck] = []
 
-        onSetCollapsed?(true, "selftest")
+        _ = onSetCollapsed?(true, "selftest")
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         checks.append(contentsOf: statusItems.engine.verify().checks)
         checks.append(EngineCheck(
@@ -888,7 +1022,7 @@ final class CommandRouter {
             detail: "expected collapsed=true, actual=\(statusItems.isCollapsed)"
         ))
 
-        onSetCollapsed?(false, "selftest")
+        _ = onSetCollapsed?(false, "selftest")
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
         checks.append(EngineCheck(
             name: "expanded",
@@ -897,7 +1031,7 @@ final class CommandRouter {
         ))
 
         if original {
-            onSetCollapsed?(true, "selftest-restore")
+            _ = onSetCollapsed?(true, "selftest-restore")
         }
 
         let ok = !checks.contains { $0.status == "fail" }

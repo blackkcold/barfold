@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.0 — 待发布
+
+### Fixed
+
+- `barfold --version` 读取当前应用包或开发工作区的 `version.txt`，不再固定显示 `0.1.0`。
+- `wait` 在状态和实际布局一致后才结束。展开时排除仍然过宽的分隔符；箭头可见性按屏幕范围判断，支持位于主屏左侧的显示器。
+- CLI 的 `--timeout` 按毫秒计算。等待布局、面板动作和图标任务时，首次请求与后续轮询共享时限。无效值返回用法错误，超时返回 `5`，不会因继续收到分段数据而重新计时。
+- CLI 拒绝不完整、超长或与请求不匹配的响应。`doctor` / `selftest` 缺少结论、面板动作或图标任务结果错配时不再报告成功。轮询收到应用错误会直接返回，不再反复请求直至超时。
+
+### Changed
+
+- 面板右键中继（默认关闭）改为按位置分发：仅对没有可用 `AXShowMenu`、展开后可见且重复命中一致的图标尝试一次。会移动指针，无法锁定接收窗口；真实菜单及多屏交互尚待真机验收。
+- 隐藏组扫描补充完整性证据：`timedOutApps`、`failedApps`、`unreadableItems` 真正统计 extras 读取超时/失败、children 读取失败和 role/frame 不可读；children 失败不再退化成空数组。两次读取任一计数非零即判不完整，不生成快照。
+- 两次读取的图标身份改为真实 AX 对象 `CFEqual`（同进程、同一元素引用），不再用 `String(CFHash)` 或槽位文本充当身份；同槽位替换会判 `identityChanged`。
+- 原生界面观察改为纯状态机：基线已有菜单时明确返回 `unavailable(.baselineMenuPresent)`；接受 `linkedOpen(token)` 后，中间出现 candidate 或 AX children 暂时不可读不会清掉打开状态，可继续到达同 token 的 `linkedClosed`。
+- 观察不可用原因进入面板提示与诊断 JSON（`surfaceObservation` 枚举），只记录枚举/计数，不含菜单内容。
+- 点击图标后若目标尚未回到菜单栏，按 55ms 只读重试至 0.8s 预算；仍失败才提示未发送，不切换动作、不重试发送。
+- 关闭「刘海下方面板」后，若交接仍待恢复，「恢复折叠」菜单项不再被 `panelEnabled` 挡住。
+- 删除不可达的「确实没有隐藏图标」文案：空集仍不当作可信空证据，只显示「未读取到」与重试。
+- `diagnosticJSON` 增加 `lastLoad`：扫描应用数、超时/失败/不可读计数、隐藏/离屏/刘海/重复计数、结构完整性与完整性、verdict；`surfaceObservation` 记录观察不可用原因枚举。
+- 增加独立的 AX 发送屏障：校验、claim、完成三态；claim 前取消永久撤销，claim 后折叠保持阻塞直到 worker 返回；CLI `collapse`/`toggle` 在阻塞时返回 conflict。
+- 菜单栏图标移动结束后的折叠恢复不再忽略屏障结果：被阻塞时任务报告冲突，而不是宣称成功。
+- 设置「菜单栏」页与 README 更新为折叠态独立入口、首次读取、缓存锁定与实际限制；面板诊断只含布尔/计数/选屏原因/观察原因枚举，不含名称、标题、identifier、坐标或窗口 ID。
+- 读取完成并折回后，按当前折叠态重新投影缓存行：每个图标恢复「短暂展开」标记与提示，不再看起来可直接打开；动作路径仍由实时折叠态决定。
+- 跨屏拒绝的状态区改用短句 + 完整 tooltip，`targetOnAnotherDisplay` 不再把「重新读取」作为下一步；逐图标的悬停/辅助功能提示同步改为「保持展开后手动打开」。
+- AX `PerformAction` 错误分级：只有元素失效、动作不支持、权限撤销等确定性错误记为未发送；超时/未知错误进入「已调用但未确认」观察路径，仍不重试、最多一次动作。
+- 所有面板事件统一带 `sameDisplay`；新增 `panel_restore_refused`、`panel_keep_expanded`、`panel_activation_refused/targetExited`、`panel_unconfirmed` 原因码事件；`.unconfirmed` 不再显示为 `observing`。
+- 删除已不可达的旧 `NotchPanel*` 控制器/模型/视图/诊断实现，以及 `setTimedOut`、`isFullyInside`、未接线的 `Context.menuBar`；`ScreenGeometry.primaryHeight` 标注为仅测试保护的未接线 helper。
+
+### Known limitations
+
+- 原生界面的自动关闭确认依赖目标 App 暴露可关联的 AXMenu 关系，且动作前基线没有已打开菜单；不满足时明确返回 unavailable 原因，只能手动恢复折叠，不会据此推断或伪装成功。
+- 面板的键盘焦点、VoiceOver、浅/深色、降低透明度与提高对比度、权限撤销与多屏热插拔仍需真机 UI 验收。隔离 CLI 自动化不触发面板物理右键，不能证明第三方菜单可操作。
+
 ## 0.4.0 — 2026-12-03
 
 ### Changed

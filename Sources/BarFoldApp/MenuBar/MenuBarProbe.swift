@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import BarFoldProtocol
 
 struct StatusWindowRecord: Sendable {
@@ -10,6 +11,10 @@ struct StatusWindowRecord: Sendable {
     let isOnscreen: Bool
 }
 
+/// Three-state menu presence. The one-bit `hasOpenMenu()` below is kept for
+/// the existing UX checks, but it treats an unreadable window list as "no
+/// menu". The synthetic right-click safety gate must use the protocol-level
+/// `MenuBarMenuState`, where `.unknown` refuses the send.
 enum MenuBarProbe {
     /// Every layer-25 window, including the wide menu-bar background window the
     /// system owns. `statusItemFrames()` narrows this to real icons for hover.
@@ -63,6 +68,80 @@ enum MenuBarProbe {
             guard let layer = window[kCGWindowLayer as String] as? Int else { return false }
             return layer == 101
         }
+    }
+
+    /// Safety-gate version of `hasOpenMenu()`. A failed window-list read is
+    /// `.unknown`, never `.closed`: an unprovable state must refuse a send.
+    static func menuPresence() -> MenuBarMenuState {
+        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return .unknown
+        }
+        let open = raw.contains { window in
+            guard let layer = window[kCGWindowLayer as String] as? Int else {
+                // A window record without its layer makes the whole list
+                // incomplete. Do not treat the remaining records as proof.
+                return true
+            }
+            return layer == 101
+        }
+        return open ? .open : .closed
+    }
+
+    /// Read-only before/after window baseline used only as conservative
+    /// evidence. Nil means the window list or a required field could not be
+    /// read; callers must treat that as unknown, never as an empty list.
+    ///
+    /// Only in-memory window ids are kept. Titles, coordinates, app names and
+    /// ids are never written to a log.
+    static func surfaceWindowSnapshot(forPID pid: Int32) -> SurfaceWindowSnapshot? {
+        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        var visible = Set<UInt32>()
+        var menus = Set<UInt32>()
+        let ownPID = Int32(getpid())
+        for window in raw {
+            guard let number = window[kCGWindowNumber as String] as? Int,
+                  let layer = window[kCGWindowLayer as String] as? Int,
+                  let owner = window[kCGWindowOwnerPID as String] as? Int else {
+                // A missing required field makes the whole snapshot incomplete.
+                return nil
+            }
+            let windowID = UInt32(number)
+            let ownerPID = Int32(owner)
+            // BarFold's own panel must never become evidence about the target.
+            guard ownerPID != ownPID else { continue }
+            if ownerPID == pid {
+                visible.insert(windowID)
+            }
+            if layer == 101 {
+                menus.insert(windowID)
+            }
+        }
+        return SurfaceWindowSnapshot(
+            targetPID: pid,
+            visibleWindowIDs: visible,
+            menuWindowIDs: menus
+        )
+    }
+
+    /// AX frame of one element in global top-left coordinates. Nil means the
+    /// element cannot be read and the send must fail closed.
+    static func axFrame(of element: AXUIElement) -> CGRect? {
+        AXUIElementSetMessagingTimeout(element, 0.15)
+        var positionRaw: CFTypeRef?
+        var sizeRaw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionRaw) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRaw) == .success,
+              let positionRaw, let sizeRaw,
+              CFGetTypeID(positionRaw) == AXValueGetTypeID(),
+              CFGetTypeID(sizeRaw) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionRaw as! AXValue, .cgPoint, &point),
+              AXValueGetValue(sizeRaw as! AXValue, .cgSize, &size),
+              size.width > 0, size.height > 0 else { return nil }
+        return CGRect(origin: point, size: size)
     }
 
     static func otherManagerNames() -> [String] {

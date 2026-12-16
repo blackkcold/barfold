@@ -33,9 +33,14 @@ final class SettingsStore: ObservableObject {
         static let autoCollapseEnabled = "barfold.autoCollapseEnabled"
         static let collapseDelay = "barfold.collapseDelay"
         static let hotkey = "barfold.hotkey"
+        static let panelHotkey = "barfold.panelHotkey"
         static let showNewIconHint = "barfold.showNewIconHint"
         static let autoHideNewItems = "barfold.autoHideNewItems"
         static let panelEnabled = "barfold.panelEnabled"
+        /// Independent opt-in for the panel's one-shot synthetic right click.
+        /// Default false: with it off, a showMenu request without AXShowMenu
+        /// is refused exactly as before, with no CG event at all.
+        static let panelSyntheticRightClickEnabled = "barfold.panelSyntheticRightClickEnabled"
         static let hasCompletedOnboarding = "barfold.hasCompletedOnboarding"
         static let updateAutomatically = "barfold.updateAutomatically"
         static let engineOverride = "barfold.engineOverride"
@@ -62,6 +67,11 @@ final class SettingsStore: ObservableObject {
         didSet { persistHotkey() }
     }
 
+    /// Opt-in shortcut for the folded shelf. No default is assigned.
+    @Published var panelHotkey: KeyCombo? {
+        didSet { persistPanelHotkey() }
+    }
+
     @Published var showNewIconHint: Bool {
         didSet { defaults.set(showNewIconHint, forKey: Keys.showNewIconHint) }
     }
@@ -76,6 +86,18 @@ final class SettingsStore: ObservableObject {
     /// unless the user explicitly enables this.
     @Published var panelEnabled: Bool {
         didSet { defaults.set(panelEnabled, forKey: Keys.panelEnabled) }
+    }
+
+    /// Opt-in synthetic right-click relay. The panel itself can be enabled
+    /// without this; only when the user also turns this on may a complete
+    /// physical right-click on a tile use one paired CG event. Default false.
+    @Published var panelSyntheticRightClickEnabled: Bool {
+        didSet {
+            defaults.set(
+                panelSyntheticRightClickEnabled,
+                forKey: Keys.panelSyntheticRightClickEnabled
+            )
+        }
     }
 
     @Published var hasCompletedOnboarding: Bool {
@@ -110,6 +132,9 @@ final class SettingsStore: ObservableObject {
         self.autoHideNewItems = false
         defaults.set(false, forKey: Keys.autoHideNewItems)
         self.panelEnabled = defaults.object(forKey: Keys.panelEnabled) as? Bool ?? false
+        self.panelSyntheticRightClickEnabled = defaults.object(
+            forKey: Keys.panelSyntheticRightClickEnabled
+        ) as? Bool ?? false
         self.hasCompletedOnboarding = defaults.object(forKey: Keys.hasCompletedOnboarding) as? Bool ?? false
         self.updateAutomatically = defaults.object(forKey: Keys.updateAutomatically) as? Bool ?? true
         self.engineOverride = defaults.string(forKey: Keys.engineOverride) ?? "auto"
@@ -123,6 +148,13 @@ final class SettingsStore: ObservableObject {
         } else {
             self.hotkey = nil
         }
+
+        if let data = defaults.data(forKey: Keys.panelHotkey),
+           let combo = try? JSONDecoder().decode(KeyCombo.self, from: data) {
+            self.panelHotkey = combo
+        } else {
+            self.panelHotkey = nil
+        }
     }
 
     private func persistHotkey() {
@@ -130,6 +162,14 @@ final class SettingsStore: ObservableObject {
             defaults.set(data, forKey: Keys.hotkey)
         } else {
             defaults.set(Data(), forKey: Keys.hotkey)
+        }
+    }
+
+    private func persistPanelHotkey() {
+        if let panelHotkey, let data = try? JSONEncoder().encode(panelHotkey) {
+            defaults.set(data, forKey: Keys.panelHotkey)
+        } else {
+            defaults.set(Data(), forKey: Keys.panelHotkey)
         }
     }
 
@@ -145,6 +185,7 @@ final class SettingsStore: ObservableObject {
             "showNewIconHint": .bool(showNewIconHint),
             "autoHideNewItems": .bool(autoHideNewItems),
             "panelEnabled": .bool(panelEnabled),
+            "panelSyntheticRightClickEnabled": .bool(panelSyntheticRightClickEnabled),
             "hasCompletedOnboarding": .bool(hasCompletedOnboarding),
             "updateAutomatically": .bool(updateAutomatically),
             "engineOverride": .string(engineOverride),
@@ -215,6 +256,13 @@ final class SettingsStore: ObservableObject {
             case "panelEnabled":
                 guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
                 if panelEnabled != newValue { panelEnabled = newValue; changed.append(key) }
+
+            case "panelSyntheticRightClickEnabled":
+                guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }
+                if panelSyntheticRightClickEnabled != newValue {
+                    panelSyntheticRightClickEnabled = newValue
+                    changed.append(key)
+                }
 
             case "hasCompletedOnboarding":
                 guard let newValue = value.boolValue else { throw SettingsError.invalidValue(key, "expected a boolean") }

@@ -2,6 +2,13 @@ import AppKit
 import BarFoldProtocol
 import Combine
 
+enum FoldRequestResult: Sendable, Equatable {
+    case applied
+    case blockedByPendingAction
+    case engineUnavailable
+    case failed
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings: SettingsStore!
@@ -18,8 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotkeyError: String?
     private var updateController: UpdateController!
     private var launchStabilizer: LaunchStabilizer?
-    private var notchPanel: NotchPanelCoordinator!
+    private var notchPanel: FoldedPanelCoordinator!
+    private var panelHotkeyManager: HotkeyManager!
+    private var panelHotkeyError: String?
     private var panelSettingCancellable: AnyCancellable?
+    private var panelSyntheticSettingCancellable: AnyCancellable?
     private var lockDescriptor: Int32 = -1
     private var safeMode = false
     private let startedAt = Date()
@@ -54,6 +64,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         try? BarFoldPaths.ensureSupportDirectory()
         eventLog = EventLog()
+        // The dispatch barrier's own stale-validating report, written before any
+        // controller exists. It carries only an 8-character token prefix and an
+        // elapsed duration; never a target, process or window identifier.
+        AXDispatchBarrier.shared.onStaleValidating = { [weak self] tokenPrefix, elapsed in
+            self?.eventLog?.log("barrier_stale_validating", [
+                "token": .string(tokenPrefix),
+                "elapsed": .number(elapsed),
+            ])
+        }
         settings = SettingsStore()
         capability = CapabilityDetector.detect(override: settings.engineOverride)
         safeMode = ProcessInfo.processInfo.environment["BARFOLD_SAFE_MODE"] == "1"
@@ -66,17 +85,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         statusItems = StatusItemController(capability: capability, testMode: testMode)
-        notchPanel = NotchPanelCoordinator(
+        notchPanel = FoldedPanelCoordinator(
             settings: settings,
             statusItems: statusItems,
             eventLog: eventLog
         )
+        notchPanel.isSafeMode = { [weak self] in self?.safeMode ?? true }
         panelSettingCancellable = settings.$panelEnabled
             .dropFirst()
             .sink { [weak self] enabled in
-                guard !enabled else { return }
-                self?.notchPanel?.close(reason: "disable")
+                guard let self else { return }
+                if enabled {
+                    self.notchPanel?.setDisplayEnabled(true)
+                } else {
+                    // Suppression is part of disabling: a late observation must
+                    // never re-show a panel the user turned off. The arrow-menu
+                    // recovery entry stays because the handoff/restore state is
+                    // untouched here.
+                    self.notchPanel?.setDisplayEnabled(false)
+                }
+                self.applyPanelHotkey(panelEnabled: enabled)
             }
+        panelSyntheticSettingCancellable = settings.$panelSyntheticRightClickEnabled
+            .dropFirst()
+            .sink { [weak self] enabled in
+                self?.notchPanel?.setSyntheticRightClickEnabled(enabled)
+            }
+        notchPanel.setTemporaryCollapsed = { [weak self] collapsed in
+            guard let self, let statusItems = self.statusItems,
+                  statusItems.engine.isAvailable else { return false }
+            self.setCollapsed(collapsed, reason: "panel-transaction")
+            return self.statusItems.isCollapsed == collapsed
+        }
+        notchPanel.onKeepExpanded = { [weak self] in
+            self?.setCollapsed(false, reason: "panel-keep-expanded")
+        }
+        notchPanel.onUnavailable = { [weak self] message in
+            self?.showPanelUnavailable(message)
+        }
         // Apply the expanded geometry immediately. A separator left visible at
         // launch would keep its ~24 pt hole until the first toggle.
         if !(settings.hasCompletedOnboarding && settings.lastCollapsed && !safeMode) {
@@ -111,21 +157,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
         hoverMonitor.onHover = { [weak self] in
-            self?.setCollapsed(false, reason: "hover")
+            guard let self, self.notchPanel?.isHoldingExpansion != true else { return }
+            self.setCollapsed(false, reason: "hover")
         }
         hoverMonitor.start()
 
         autoCollapse = AutoCollapseController(settings: settings)
         autoCollapse.isCollapsed = { [weak self] in self?.statusItems.isCollapsed ?? true }
         autoCollapse.isEnabled = { [weak self] in !(self?.safeMode ?? true) }
-        autoCollapse.isHeld = { [weak self] in self?.notchPanel?.isVisible ?? false }
+        autoCollapse.isHeld = { [weak self] in self?.notchPanel?.holdsAutoCollapse ?? false }
         autoCollapse.onCollapse = { [weak self] in
             self?.setCollapsed(true, reason: "auto")
         }
         autoCollapse.start()
+        // Releasing an unconfirmed hold keeps the bar expanded even after the
+        // panel closes. A dedicated disarm callback is required: the panel's
+        // transaction path can re-arm auto-collapse on its own.
+        notchPanel.onPreserveExpandedAfterUnconfirmedRelease = { [weak self] in
+            self?.autoCollapse?.disarm()
+        }
+        // The panel's single explicit surface-hold state drives arming: a hold
+        // that begins while the bar is already expanded must disarm immediately
+        // (there is no fold-state change for the policy to see), and a read may
+        // restore only the snapshot it took itself.
+        notchPanel.autoCollapseArmed = { [weak self] in self?.autoCollapse?.isArmed ?? false }
+        notchPanel.onRestoreArming = { [weak self] armed in
+            guard let self, let autoCollapse = self.autoCollapse else { return }
+            if armed, self.notchPanel?.hasSurfaceHold == true {
+                autoCollapse.disarm()
+            } else if armed {
+                autoCollapse.arm()
+            } else {
+                autoCollapse.disarm()
+            }
+        }
+        notchPanel.onSurfaceHoldChanged = { [weak self] pending, reason in
+            guard let self else { return }
+            if pending { self.autoCollapse?.disarm() }
+            self.eventLog?.log("panel_surface_hold", [
+                "state": .string(pending ? "pendingUnproven" : "cleared"),
+                "reason": .string(reason),
+            ])
+        }
 
         hotkeyManager = HotkeyManager { [weak self] in
             self?.toggle(reason: "hotkey")
+        }
+        panelHotkeyManager = HotkeyManager(identifier: 2, signature: 0x4246706E) { // 'BFpn'
+            [weak self] in
+            self?.presentPanelFromHotkey()
         }
 
         probe = ProbeService(
@@ -154,10 +234,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             testMode: testMode
         )
         router.onSetCollapsed = { [weak self] collapsed, reason in
-            self?.setCollapsed(collapsed, reason: reason)
+            self?.setCollapsed(collapsed, reason: reason) ?? .engineUnavailable
         }
         router.onToggle = { [weak self] reason in
-            self?.toggle(reason: reason)
+            self?.toggle(reason: reason) ?? .engineUnavailable
         }
         router.onQuit = { NSApp.terminate(nil) }
         router.isSafeMode = { [weak self] in self?.safeMode ?? true }
@@ -171,6 +251,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         router.onHotkeyChanged = { [weak self] in self?.applyHotkey() }
         router.onHoverSimulate = { [weak self] durationMs in self?.simulateHover(durationMs) }
+        router.onPanelPresent = { [weak self] in
+            guard let self, let panel = self.notchPanel else { return nil }
+            panel.present(trigger: .command, silent: true)
+            return panel.diagnosticJSON()
+        }
+        router.onPanelClose = { [weak self] in
+            guard let self, let panel = self.notchPanel else { return nil }
+            panel.close(reason: "cli")
+            return panel.diagnosticJSON()
+        }
+        router.onPanelItems = { [weak self] in
+            guard let panel = self?.notchPanel else {
+                return .failure(ControlError(
+                    code: ControlErrorCode.unsupported,
+                    message: "Panel is unavailable"
+                ))
+            }
+            return panel.controlItemsJSON()
+        }
+        router.onPanelActivate = { [weak self] itemID, intent, requestID in
+            guard let panel = self?.notchPanel else {
+                return .failure(ControlError(
+                    code: ControlErrorCode.unsupported,
+                    message: "Panel is unavailable"
+                ))
+            }
+            return panel.controlActivate(itemID: itemID, intent: intent, requestID: requestID)
+        }
+        router.onPanelActionStatus = { [weak self] requestID in
+            self?.notchPanel?.controlActionJSON(requestID: requestID) ?? .object([:])
+        }
+        router.onPanelHold = { [weak self] in
+            self?.notchPanel?.controlHoldJSON() ?? .object([:])
+        }
         router.updateStatus = { [weak self] in
             self?.updateController.status ?? .object([:])
         }
@@ -267,6 +381,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSWorkspace.didLaunchApplicationNotification,
             object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(workspaceActiveSpaceDidChange),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
         router.startNewItemWatcher()
 
         if !safeMode, settings.hasCompletedOnboarding, settings.lastCollapsed {
@@ -291,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hoverMonitor?.stop()
         autoCollapse?.stop()
         hotkeyManager?.unregister()
+        panelHotkeyManager?.unregister()
         // Never leave the user's menu bar folded after BarFold is gone.
         if let statusItems, statusItems.engine.isAvailable, statusItems.isCollapsed {
             try? statusItems.engine.expand()
@@ -302,20 +423,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Actions
 
-    func toggle(reason: String) {
+    @discardableResult
+    func toggle(reason: String) -> FoldRequestResult {
         if ["click", "menu", "cli"].contains(reason) {
             launchStabilizer?.cancel()
         }
-        setCollapsed(!statusItems.isCollapsed, reason: reason)
+        return setCollapsed(!statusItems.isCollapsed, reason: reason)
     }
 
-    func setCollapsed(_ collapsed: Bool, reason: String) {
+    @discardableResult
+    func setCollapsed(_ collapsed: Bool, reason: String) -> FoldRequestResult {
+        let isPanelTransaction = reason == "panel-transaction"
         guard let statusItems, statusItems.engine.isAvailable else {
             eventLog?.log("collapse_refused", ["reason": .string(capability.detail)])
-            return
+            return .engineUnavailable
         }
 
-        if collapsed {
+        if collapsed, AXDispatchBarrier.shared.foldDecision() == .blocked {
+            // The independent AX gate outlives UI handoff/generation. Every
+            // actual collapse path (manual, CLI, auto, launch/wake restore,
+            // screen-delay and toggle) reaches this one point before the engine
+            // call, so none can fold while a token is validating or claimed.
+            let message = L10n.t(
+                "图标动作正在处理，完成前不能折叠；请稍候。",
+                "The icon action is still being processed; folding is unavailable until it finishes."
+            )
+            eventLog?.log("collapse_blocked", [
+                "reason": .string(reason),
+                "message": .string("AX dispatch gate is busy"),
+            ])
+            statusItems.toggleItem.button?.toolTip = message
+            if notchPanel?.isVisible == true {
+                notchPanel?.showStatusMessage(message)
+            } else if ["click", "hotkey", "menu"].contains(reason) {
+                NSSound.beep()
+            }
+            return .blockedByPendingAction
+        }
+
+        if collapsed, !isPanelTransaction {
             notchPanel?.close(reason: "collapse")
         }
 
@@ -330,16 +476,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try statusItems.engine.expand()
             }
             statusItems.refreshIcon()
-             settings.lastCollapsed = collapsed
-            if collapsed {
-                autoCollapse?.disarm()
-            } else if ["hover", "hotkey", "click", "menu", "hover-simulate"].contains(reason) {
+            if !isPanelTransaction {
+                settings.lastCollapsed = collapsed
+            }
+            let origin = ExpansionOrigin.resolve(reason: reason)
+            if collapsed, !isPanelTransaction,
+               origin == .userInitiated || origin == .cli {
+                // Clear condition (b): the user's own fold actually reached the
+                // engine. A failed fold never gets here, so the surface hold
+                // survives it.
+                notchPanel?.userFoldDidApply(reason: reason)
+            }
+            switch AutoCollapseArmingPolicy.action(
+                collapsed: collapsed,
+                origin: origin,
+                unprovenSurfaceHold: notchPanel?.hasSurfaceHold ?? false
+            ) {
+            case .arm:
                 autoCollapse?.arm()
+            case .disarm:
+                autoCollapse?.disarm()
+            case .unchanged:
+                break
             }
             writeState()
             eventLog.log(collapsed ? "collapse" : "expand", ["reason": .string(reason)])
             NotificationCenter.default.post(name: .barFoldStateDidChange, object: nil)
-
             if !collapsed {
                 notchPanel?.presentAfterExpansion(reason: reason)
             }
@@ -354,7 +516,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? statusItems.engine.expand()
             statusItems.refreshIcon()
             showError(error.localizedDescription)
+            return .failed
         }
+        return .applied
     }
 
     private func verifyCollapsedState() {
@@ -405,6 +569,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyHotkey() {
         guard let hotkeyManager else { return }
         let combo = settings.hotkey
+        if let combo, combo == settings.panelHotkey {
+            panelHotkeyManager?.unregister()
+        }
         switch hotkeyManager.register(combo) {
         case .success:
             hotkeyError = nil
@@ -418,6 +585,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 "message": .string(error.localizedDescription),
             ])
         }
+        applyPanelHotkey()
+    }
+
+    private func applyPanelHotkey(panelEnabled: Bool? = nil) {
+        guard let panelHotkeyManager else { return }
+        guard panelEnabled ?? settings.panelEnabled else {
+            panelHotkeyManager.unregister()
+            panelHotkeyError = nil
+            return
+        }
+        let combo = settings.panelHotkey
+        if let combo, let fold = settings.hotkey, combo == fold {
+            panelHotkeyManager.unregister()
+            panelHotkeyError = L10n.t(
+                "不能与折叠快捷键相同：\(combo.displayString)",
+                "Must differ from the fold shortcut: \(combo.displayString)"
+            )
+            return
+        }
+        switch panelHotkeyManager.register(combo) {
+        case .success:
+            panelHotkeyError = nil
+        case .failure(let error):
+            panelHotkeyError = error.localizedDescription
+        }
+    }
+
+    private func presentPanelFromHotkey() {
+        guard settings.panelEnabled else {
+            eventLog?.log("panel_unavailable", FoldedPanelDiagnostics.eventDetails(
+                reason: "panelDisabled",
+                stage: "hotkey",
+                displayID: nil,
+                menuBarDisplayID: nil
+            ))
+            showPanelUnavailable(L10n.t(
+                "刘海下方面板未开启；可在设置 > 菜单栏中开启。",
+                "The notch panel is off. Enable it in Settings > Menu Bar."
+            ))
+            return
+        }
+        notchPanel?.present(trigger: .hotkey)
+    }
+
+    private func presentPanelFromMenu() {
+        guard settings.panelEnabled else { return }
+        let origin = NSEvent.mouseLocation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.notchPanel?.present(trigger: .menu, origin: origin)
+        }
+    }
+
+    private func showPanelUnavailable(_ message: String) {
+        // The coordinator already logged the reason code and display ids
+        // before calling this. The user-facing sentence is not written to the
+        // event log: it may name a display and must stay out of diagnostics.
+        statusItems.toggleItem.button?.toolTip = message
+        NSSound.beep()
+        let alert = NSAlert()
+        alert.messageText = L10n.t("无法打开隐藏图标面板", "Cannot open the hidden icons panel")
+        alert.informativeText = message
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: L10n.t("好", "OK"))
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 
     private func simulateHover(_ durationMs: Int) {
@@ -429,8 +661,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ])
     }
 
-    @objc private func screenParametersChanged() {
-        guard let statusItems, statusItems.engine.isAvailable else { return }
+    @objc private func workspaceActiveSpaceDidChange() {
+        guard let notchPanel, notchPanel.isVisible else { return }
+        notchPanel.close(reason: "space")
+    }
+
+    @objc private func screenParametersChanged() {        guard let statusItems, statusItems.engine.isAvailable else { return }
         notchPanel?.close(reason: "screen")
         let wasCollapsed = statusItems.isCollapsed
         if wasCollapsed {
@@ -477,6 +713,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuController.onQuit = { NSApp.terminate(nil) }
         menuController.newItemHintCount = { [weak self] in self?.router.pendingNewItemCount ?? 0 }
         menuController.newItemHintTitles = { [weak self] in self?.router.pendingNewItemTitles ?? [] }
+        menuController.panelAvailable = { [weak self] in
+            guard let self else { return false }
+            return self.settings.panelEnabled && self.statusItems.engine.isAvailable
+        }
+        menuController.panelHotkey = { [weak self] in self?.settings.panelHotkey }
+        menuController.onShowPanel = { [weak self] in self?.presentPanelFromMenu() }
+        menuController.canReturnToPanel = { [weak self] in
+            self?.notchPanel?.canReturnToPanel ?? false
+        }
+        menuController.onReturnToPanel = { [weak self] in
+            self?.notchPanel?.returnToPanel()
+        }
+        menuController.canRestoreFold = { [weak self] in
+            self?.notchPanel?.canRestoreFold ?? false
+        }
+        menuController.onRestoreFold = { [weak self] in
+            guard let self else { return }
+            self.notchPanel?.restoreFold()
+            self.writeState()
+        }
+        menuController.canDeclareSurfaceClosed = { [weak self] in
+            self?.notchPanel?.hasSurfaceHold ?? false
+        }
+        menuController.onDeclareSurfaceClosed = { [weak self] in
+            self?.notchPanel?.declareNativeSurfaceClosed()
+        }
         menuController.onMoveNewItems = { [weak self] in
             guard let self else { return }
             if self.router.movePendingNewItems(menuInitiated: true) == nil {
@@ -518,6 +780,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             engineDescription: { [weak self] in self?.capability.detail ?? "" },
             hotkeyError: { [weak self] in self?.hotkeyError },
             setHotkey: { [weak self] combo in self?.updateHotkey(combo) },
+            panelHotkeyError: { [weak self] in self?.panelHotkeyError },
+            setPanelHotkey: { [weak self] combo in self?.updatePanelHotkey(combo) },
             loginItemStatus: { [weak self] in self?.loginItemManager.status() ?? .disabled },
             setLoginItem: { [weak self] enabled in
                 self?.setLoginItem(enabled)
@@ -552,6 +816,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateHotkey(_ combo: KeyCombo?) {
         settings.hotkey = combo
         applyHotkey()
+    }
+
+    private func updatePanelHotkey(_ combo: KeyCombo?) {
+        settings.panelHotkey = combo
+        applyPanelHotkey()
     }
 
     private func setLoginItem(_ enabled: Bool) -> Result<LoginItemSnapshot, Error> {
