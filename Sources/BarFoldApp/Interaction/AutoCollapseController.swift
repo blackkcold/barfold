@@ -7,7 +7,11 @@ final class AutoCollapseController {
     private var timer: Timer?
     private var machine = AutoCollapseStateMachine()
     private var simulatedLeaveAt: Date?
-    private var isArmed = false
+    private var armed = false
+
+    /// Read-only view used by the panel's read transaction to snapshot the
+    /// arming the user had before a temporary fold.
+    var isArmed: Bool { armed }
 
     var isCollapsed: () -> Bool = { false }
     var isEnabled: () -> Bool = { true }
@@ -38,13 +42,13 @@ final class AutoCollapseController {
     /// hotkey, click, menu). Otherwise a fresh launch would hide the bar
     /// without any user action.
     func arm() {
-        isArmed = true
+        armed = true
         machine.reset()
         simulatedLeaveAt = nil
     }
 
     func disarm() {
-        isArmed = false
+        armed = false
         machine.reset()
         simulatedLeaveAt = nil
     }
@@ -52,7 +56,7 @@ final class AutoCollapseController {
     /// Test hook: keep the app expanded for `duration`, then collapse once. It
     /// deliberately bypasses the real pointer so automated runs are stable.
     func simulateHover(duration: TimeInterval) {
-        isArmed = true
+        armed = true
         simulatedLeaveAt = Date().addingTimeInterval(duration)
         machine.reset()
     }

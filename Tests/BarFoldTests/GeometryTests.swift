@@ -55,6 +55,48 @@ final class GeometryTests: XCTestCase {
         XCTAssertEqual(length, 3840)
     }
 
+    func testExpandedWaitRejectsStaleCollapsedOrMissingSeparator() {
+        for width in [0.0, 21, 3856] {
+            XCTAssertFalse(MenuBarGeometry.isLayoutSettled(
+                collapsed: false, separatorWindowWidth: width, toggleOnScreen: true, canaryOnScreen: nil
+            ), "width \(width)")
+        }
+        XCTAssertTrue(MenuBarGeometry.isLayoutSettled(
+            collapsed: false, separatorWindowWidth: 20, toggleOnScreen: true, canaryOnScreen: nil
+        ))
+    }
+
+    func testWaitAcceptsVisibleArrowOnLeftDisplayNotOffscreenPositiveX() {
+        var left = notched
+        left.frame.x = -1470
+        let screens = [external, left]
+        let visible = Rect(x: -200, y: 870, width: 24, height: 22)
+        let offscreen = Rect(x: 2200, y: 1058, width: 24, height: 22)
+        for collapsed in [false, true] {
+            for (arrow, expected) in [(visible, true), (offscreen, false)] {
+                XCTAssertEqual(MenuBarGeometry.isLayoutSettled(
+                    collapsed: collapsed, separatorWindowWidth: collapsed ? 3856 : 17,
+                    toggleOnScreen: MenuBarGeometry.isOnAnyScreen(arrow, screens: screens),
+                    canaryOnScreen: nil
+                ), expected, "collapsed=\(collapsed), x=\(arrow.x)")
+            }
+        }
+    }
+
+    func testWaitRequiresCanaryAndWindowToAgreeWithFoldState() {
+        for collapsed in [false, true] {
+            for visible in [false, true] {
+                XCTAssertEqual(MenuBarGeometry.isLayoutSettled(
+                    collapsed: collapsed, separatorWindowWidth: collapsed ? 3856 : 17,
+                    toggleOnScreen: true, canaryOnScreen: visible
+                ), visible != collapsed)
+            }
+        }
+        XCTAssertFalse(MenuBarGeometry.isLayoutSettled(
+            collapsed: true, separatorWindowWidth: 17, toggleOnScreen: true, canaryOnScreen: false
+        ))
+    }
+
     func testCoreGraphicsRectConversion() {
         let converted = MenuBarGeometry.appKitRect(
             fromCoreGraphics: Rect(x: 100, y: 0, width: 50, height: 30),

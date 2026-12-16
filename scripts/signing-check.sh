@@ -6,6 +6,7 @@ cd "$PROJECT_DIR"
 
 # shellcheck source=lib/app-config.sh
 source "${PROJECT_DIR}/scripts/lib/app-config.sh"
+source "${PROJECT_DIR}/scripts/lib/signing.sh"
 
 VERSION="$(tr -d '[:space:]' < version.txt)"
 APP="${PROJECT_DIR}/release/${VERSION}/${APP_NAME}.app"
@@ -17,6 +18,7 @@ for arg in "$@"; do
             echo "Usage: scripts/signing-check.sh [--adhoc] [path/to/BarFold.app]"
             exit 0
             ;;
+        -*) echo "Unknown option: $arg" >&2; exit 2 ;;
         *)
             APP="$arg"
             ;;
@@ -29,57 +31,35 @@ if [ ! -d "$APP" ]; then
 fi
 
 echo "🔎 Checking $APP"
-INFO="$(codesign -dv --verbose=4 "$APP" 2>&1 || true)"
+python3 - "$APP" "$VERSION" "$BUNDLE_ID" "$SU_FEED_URL" "$SU_PUBLIC_ED_KEY" "$EXPECT_ADHOC" <<'PY'
+import base64, plistlib, sys
+from pathlib import Path
 
-if [ "$EXPECT_ADHOC" -eq 1 ]; then
-    if ! printf '%s' "$INFO" | grep -q "Signature=adhoc"; then
-        echo "❌ Expected an ad-hoc signature." >&2
-        exit 1
-    fi
-    echo "   signature: ad-hoc (development build)"
-else
-    if printf '%s' "$INFO" | grep -q "Signature=adhoc"; then
-        echo "❌ App is ad-hoc signed; a release build must use '${SIGN_IDENTITY}'." >&2
-        exit 1
-    fi
-    AUTHORITY="$(printf '%s\n' "$INFO" | sed -n 's/^Authority=//p' | head -1)"
-    if [ "$AUTHORITY" != "$SIGN_IDENTITY" ]; then
-        echo "❌ Authority is '${AUTHORITY:-unknown}', expected '${SIGN_IDENTITY}'." >&2
-        exit 1
-    fi
-    echo "   identity: $AUTHORITY"
-fi
-
-BUNDLE_ID_VALUE="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "${APP}/Contents/Info.plist" 2>/dev/null || true)"
-if [ "$BUNDLE_ID_VALUE" != "$BUNDLE_ID" ]; then
-    echo "❌ Bundle id is '${BUNDLE_ID_VALUE:-unknown}', expected '${BUNDLE_ID}'." >&2
+path, version, identifier, feed, expected_key, adhoc = sys.argv[1:]
+app = Path(path)
+contents = app / "Contents"
+if app.is_symlink() or any(p.is_symlink() for p in (contents, contents / "Info.plist",
+        contents / "Resources", contents / "Resources/version.txt", contents / "Frameworks",
+        contents / "MacOS", contents / "Helpers")):
+    sys.exit("Unexpected symlink in app bundle")
+info = plistlib.loads((contents / "Info.plist").read_bytes())
+for name, expected in {"CFBundleIdentifier": identifier, "CFBundleExecutable": "BarFold",
+                       "CFBundleVersion": version, "CFBundleShortVersionString": version}.items():
+    if info.get(name) != expected:
+        sys.exit("Incorrect " + name)
+if (contents / "Resources/version.txt").read_text().strip() != version:
+    sys.exit("CLI resource version mismatch")
+if adhoc == "0":
+    key = info.get("SUPublicEDKey", "")
+    if not key or (expected_key and key != expected_key) or len(base64.b64decode(key, validate=True)) != 32:
+        sys.exit("Missing or mismatched Sparkle public key")
+    if (info.get("SUFeedURL") != feed or not feed.startswith("https://")
+            or info.get("SUVerifyUpdateBeforeExtraction") is not True or info.get("SURequireSignedFeed") is not True):
+        sys.exit("Unexpected Sparkle update policy")
+PY
+barfold_has_framework_path "$APP/Contents/MacOS/$APP_NAME" || {
+    echo "❌ Missing Sparkle runtime path." >&2
     exit 1
-fi
-echo "   bundle id: $BUNDLE_ID_VALUE"
-
-if [ ! -x "${APP}/Contents/Helpers/barfold" ]; then
-    echo "❌ CLI helper missing: ${APP}/Contents/Helpers/barfold" >&2
-    exit 1
-fi
-echo "   CLI: Contents/Helpers/barfold"
-
-if [ -d "${APP}/Contents/Frameworks/Sparkle.framework" ]; then
-    echo "   Sparkle: embedded"
-else
-    echo "   Sparkle: not embedded"
-fi
-
-PUBLIC_KEY="$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "${APP}/Contents/Info.plist" 2>/dev/null || true)"
-if [ -z "$PUBLIC_KEY" ]; then
-    if [ "$EXPECT_ADHOC" -eq 1 ]; then
-        echo "⚠️  SUPublicEDKey is empty; update checks are disabled in this development build."
-    else
-        echo "❌ SUPublicEDKey is empty; a release build cannot verify updates." >&2
-        exit 1
-    fi
-else
-    echo "   Sparkle EdDSA public key: present"
-fi
-
-codesign --verify --deep --strict "$APP"
+}
+barfold_verify_signatures "$APP" "$EXPECT_ADHOC"
 echo "✅ Signature checks passed."

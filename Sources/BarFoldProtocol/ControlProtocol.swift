@@ -46,7 +46,7 @@ public struct ControlRequest: Codable, Sendable {
     }
 }
 
-public struct ControlError: Codable, Sendable, Equatable {
+public struct ControlError: Codable, Sendable, Equatable, Error {
     public var code: String
     public var message: String
 
@@ -114,6 +114,12 @@ public enum ControlCommand {
     public static let toggle = "toggle"
     public static let probe = "probe"
     public static let hoverSimulate = "hover.simulate"
+    public static let panelPresent = "panel.present"
+    public static let panelClose = "panel.close"
+    public static let panelItems = "panel.items"
+    public static let panelActivate = "panel.activate"
+    public static let panelAction = "panel.action"
+    public static let panelHold = "panel.hold"
     public static let settingsGet = "settings.get"
     public static let settingsSet = "settings.set"
     public static let hotkeyGet = "hotkey.get"
@@ -141,6 +147,8 @@ public enum ControlCommand {
 
     public static let all: Set<String> = [
         ping, status, collapse, expand, toggle, probe, hoverSimulate,
+        panelPresent, panelClose,
+        panelItems, panelActivate, panelAction, panelHold,
         settingsGet, settingsSet, hotkeyGet, hotkeySet,
         engineList, engineSelect, doctor,
         loginItemStatus, loginItemEnable, loginItemDisable,

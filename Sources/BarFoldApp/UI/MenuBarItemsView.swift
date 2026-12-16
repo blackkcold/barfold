@@ -159,6 +159,7 @@ struct MenuBarItemsView: View {
     @StateObject private var model: MenuBarItemsModel
     @State private var collapsed = false
     @State private var panelStatus: JSONValue?
+    @State private var showSyntheticHelp = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -207,6 +208,9 @@ struct MenuBarItemsView: View {
                 if trusted { model.start() }
             }
         }
+        .sheet(isPresented: $showSyntheticHelp) {
+            FoldedPanelSyntheticHelpView()
+        }
     }
 
     // MARK: - Permission
@@ -215,35 +219,35 @@ struct MenuBarItemsView: View {
         guard settings.panelEnabled else {
             return L10n.t("面板已关闭", "panel off")
         }
-        guard let last = panelStatus?["last"], !last.isNull else {
-            return L10n.t("尚未触发", "not triggered yet")
+        guard let status = panelStatus else {
+            return L10n.t("尚未打开", "not opened yet")
         }
-        let outcome = last["outcome"]?.stringValue ?? "unknown"
-        let count = last["itemCount"]?.intValue ?? 0
-        switch outcome {
-        case "ready":
-            return L10n.t("已显示 \(count) 个隐藏图标", "showed \(count) hidden icon(s)")
-        case "empty":
-            return L10n.t("未发现隐藏图标", "no hidden icons found")
-        case "permissionDenied":
-            return L10n.t("未显示：未授权辅助功能", "not shown: Accessibility not granted")
-        case "timedOut":
-            return L10n.t("未显示：读取超时", "not shown: read timed out")
-        case "failed":
-            return L10n.t("读取失败", "read failed")
-        case "notUserExpansion":
-            return L10n.t("上次不是主动展开", "last expansion was not user-initiated")
-        case "noNotchScreen":
-            return L10n.t("当前屏没有刘海", "this screen has no notch")
-        case "menuOpen":
-            return L10n.t("菜单打开时不显示", "not shown while a menu is open")
-        case "collapsed":
-            return L10n.t("面板不可见（菜单栏未展开）", "panel hidden (bar collapsed)")
-        case "disabled":
-            return L10n.t("面板已关闭", "panel off")
-        default:
-            return outcome
+        if status["pendingRestoration"]?.boolValue == true {
+            return L10n.t("等待你恢复折叠", "waiting for you to restore folding")
         }
+        if status["axTrusted"]?.boolValue == false {
+            return L10n.t("未授权辅助功能", "Accessibility not granted")
+        }
+        if let trigger = status["trigger"]?.stringValue {
+            let screen = status["screenSelection"]?.stringValue
+            switch trigger {
+            case "menu":
+                return L10n.t("最近从菜单打开", "last opened from the menu")
+                    + (screen.map { " · \($0)" } ?? "")
+            case "hotkey":
+                return L10n.t("最近从快捷键打开", "last opened from the shortcut")
+                    + (screen.map { " · \($0)" } ?? "")
+            case "hover":
+                return L10n.t("最近从悬停展开打开", "last opened by hovering")
+                    + (screen.map { " · \($0)" } ?? "")
+            case "click":
+                return L10n.t("最近从箭头点击打开", "last opened by clicking the arrow")
+                    + (screen.map { " · \($0)" } ?? "")
+            default:
+                return trigger
+            }
+        }
+        return L10n.t("就绪；等待入口", "ready; waiting for an entry")
     }
 
     private var panelCard: some View {
@@ -259,9 +263,36 @@ struct MenuBarItemsView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
 
+                Divider()
+
+                Toggle(isOn: $settings.panelSyntheticRightClickEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.t(
+                            "面板右键中继",
+                            "Panel right-click relay"
+                        ))
+                        .font(.system(size: 12, weight: .medium))
+                        Text(L10n.t(
+                            "默认关闭。图标没有原生菜单动作时，面板会短暂移动指针，按位置代发一次右键。若布局突然变化，可能误点其他图标。",
+                            "Off by default. For icons without a native menu action, the panel briefly moves the pointer and relays one right-click by position. A sudden layout change could click the wrong icon."
+                        ))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(!settings.panelEnabled)
+
+                Button(L10n.t("查看说明", "How it works")) {
+                    showSyntheticHelp = true
+                }
+                .controlSize(.small)
+
                 Text(L10n.t(
-                    "开启后，在鼠标停在菜单栏右侧空白处、点击箭头或按热键主动展开时，于该屏菜单栏下方出现隐藏图标的多行网格；不滚动、不分页，名称在悬停或键盘聚焦时显示，空间不足会写明未显示数量。CLI、设置页和启动恢复不显示。默认关闭。",
-                    "When enabled, it appears below the menu bar as a multi-row grid after hovering the empty right side, clicking the arrow or using the hotkey. No scrolling or paging; names appear on hover or keyboard focus, and a lack of space is reported. CLI, Settings and launch restore do not show it. Off by default."
+                    "开启后，折叠态悬停、点击箭头或按折叠快捷键展开时，面板会自动出现在刘海下方；也可用「显示隐藏图标」菜单或独立浮窗快捷键打开。面板可见期间不会自动收回；指针离开面板与菜单栏约 0.6 秒后关闭，Esc、关闭按钮、折叠、切换 Space、锁屏/休眠或退出也会关闭。自动弹出不合成鼠标。首次使用需先点面板里的「展开并读取」短暂展开读取一次；缓存过期时图标仍显示但不可直接打开，直到重新读取。点击图标只在需要时临时展开，并尝试打开该图标的真实原生界面。默认关闭。",
+                    "When enabled, hovering, clicking the arrow or pressing the fold shortcut while collapsed brings the shelf up under the notch automatically; the “Show hidden icons” menu item and its own panel shortcut also open it. The shelf never auto-collapses while visible; it closes about 0.6 s after the pointer leaves both the shelf and the menu bar, and also on Esc, the close button, folding, a Space change, lock/sleep or quit. Automatic opening never synthesizes mouse events. First use asks you to expand and read once; a stale cache stays visible but stays locked until a fresh read. Clicking an icon briefly expands only when needed and tries the icon's real native surface. Off by default."
                 ))
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
@@ -277,7 +308,7 @@ struct MenuBarItemsView: View {
                 .foregroundStyle(.secondary)
 
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(L10n.t("上次：\(panelStatusText)", "Last: \(panelStatusText)"))
+                    Text(L10n.t("状态：\(panelStatusText)", "Status: \(panelStatusText)"))
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 4)

@@ -16,17 +16,26 @@ enum HotkeyRegistrationError: LocalizedError {
     }
 }
 
-/// Carbon hotkeys need no Accessibility or Input Monitoring permission. The
-/// manager owns exactly one hotkey and re-registers when the setting changes.
+/// Carbon hotkeys need no Accessibility or Input Monitoring permission.
+///
+/// One manager owns exactly one hotkey. Two instances (fold and panel) share the
+/// application event target, so each carries its own signature/id and only the
+/// manager named by the event may fire.
 final class HotkeyManager {
     private var hotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
     private let onTrigger: () -> Void
-    private let signature: OSType = 0x42466C64 // 'BFld'
-    private let identifier: UInt32 = 1
+    private let signature: OSType
+    private let identifier: UInt32
 
-    init(onTrigger: @escaping () -> Void) {
+    init(
+        identifier: UInt32 = 1,
+        signature: OSType = 0x42466C64, // 'BFld'
+        onTrigger: @escaping () -> Void
+    ) {
         self.onTrigger = onTrigger
+        self.signature = signature
+        self.identifier = identifier
         installHandler()
     }
 
@@ -78,11 +87,27 @@ final class HotkeyManager {
         )
         InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, userData in
-                guard let userData else { return noErr }
+            { _, event, userData in
+                guard let userData else { return OSStatus(eventNotHandledErr) }
                 let manager = Unmanaged<HotkeyManager>
                     .fromOpaque(userData)
                     .takeUnretainedValue()
+                guard let event else { return OSStatus(eventNotHandledErr) }
+                var hotKeyID = EventHotKeyID()
+                let status = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard status == noErr,
+                      hotKeyID.signature == manager.signature,
+                      hotKeyID.id == manager.identifier else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 DispatchQueue.main.async {
                     manager.onTrigger()
                 }

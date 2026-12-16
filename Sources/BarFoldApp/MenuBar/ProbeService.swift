@@ -1,6 +1,36 @@
 import AppKit
 import BarFoldProtocol
 
+/// Stable, counts-only summary of the last read for the doctor panel check.
+/// It must never contain app names, titles, identifiers or coordinates.
+enum FoldedPanelDoctorSummary {
+    static func lastLoadDetail(_ load: JSONValue) -> String? {
+        guard !load.isNull, let verdict = load["verdict"]?.stringValue else {
+            return nil
+        }
+        let hidden = load["hiddenItems"]?.intValue ?? 0
+        let scanned = load["scannedApps"]?.intValue ?? 0
+        let timedOut = load["timedOutApps"]?.intValue ?? 0
+        let failed = load["failedApps"]?.intValue ?? 0
+        let unreadable = load["unreadableItems"]?.intValue ?? 0
+        return "lastLoad=\(verdict) hidden=\(hidden) scannedApps=\(scanned) timedOut=\(timedOut) failed=\(failed) unreadable=\(unreadable)"
+    }
+
+    /// One line for the single "native surface may still be open" state. A
+    /// pending hold also names the entries that clear it, because the whole
+    /// point of this state is that the app cannot clear it by itself.
+    static func surfaceHoldDetail(_ panel: JSONValue) -> String? {
+        guard let state = panel["surfaceHold"]?.stringValue, state != "none" else {
+            return nil
+        }
+        guard state == "pendingUnproven" else {
+            return "surfaceHold=\(state)"
+        }
+        return "surfaceHold=pendingUnproven; confirm the native surface is closed "
+            + "from the shelf footer, the arrow menu, or by folding from the shelf"
+    }
+}
+
 @MainActor
 final class ProbeService {
     private let statusItems: StatusItemController
@@ -44,7 +74,8 @@ final class ProbeService {
             let band = MenuBarGeometry.menuBarBand(for: screen, systemThickness: ScreenMapping.systemThickness)
             return Self.rectJSON(band)
         })
-        data["toggleOnScreen"] = .bool(toggleOnScreen)
+        let arrowVisible = toggleOnScreen
+        data["toggleOnScreen"] = .bool(arrowVisible)
         data["statusWindowCount"] = .number(Double(MenuBarProbe.statusWindows().count))
         data["visibleStatusWindowCount"] = .number(Double(MenuBarProbe.visibleStatusWindowCount()))
         data["menuOpen"] = .bool(MenuBarProbe.hasOpenMenu())
@@ -56,17 +87,12 @@ final class ProbeService {
         // A state bool flips immediately, but the window server needs a run-loop
         // turn to move the icons. `wait` must observe the geometry, not the bool.
         let separatorWidth = statusItems.separatorFrame?.width ?? 0
-        // Expanded no longer means "a narrow separator window": the separator is
-        // hidden outright, so the honest signal is its absence plus a live arrow.
-        let toggleX = statusItems.toggleFrame?.origin.x ?? 0
-        var settled = statusItems.isCollapsed
-            ? separatorWidth > 1000
-            : (separatorWidth > 0 && statusItems.toggleFrame != nil && toggleX > 0)
-        if statusItems.canaryItem != nil {
-            let canaryVisible = statusItems.canaryOnScreen
-            settled = settled && (statusItems.isCollapsed ? !canaryVisible : canaryVisible)
-        }
-        data["layoutSettled"] = .bool(settled)
+        data["layoutSettled"] = .bool(MenuBarGeometry.isLayoutSettled(
+            collapsed: statusItems.isCollapsed,
+            separatorWindowWidth: Double(separatorWidth),
+            toggleOnScreen: arrowVisible,
+            canaryOnScreen: statusItems.canaryItem == nil ? nil : statusItems.canaryOnScreen
+        ))
         data["separatorWindowWidth"] = .number(Double(separatorWidth))
         return .object(data)
     }
@@ -165,23 +191,56 @@ final class ProbeService {
             var status = "pass"
             var detail = "disabled (default)"
             if enabled {
+                detail = "enabled"
                 if notchScreens == 0 {
                     status = "warn"
-                    detail = "enabled; no notched screen detected"
+                    detail += "; no notched screen detected"
                 } else if !axTrusted {
                     status = "warn"
-                    detail = "enabled; Accessibility not granted, panel cannot read hidden icons"
-                } else {
-                    detail = "enabled; no attempt yet"
+                    detail += "; Accessibility not granted, panel cannot read hidden icons"
                 }
                 if let last = panel["last"], !last.isNull {
                     let outcome = last["outcome"]?.stringValue ?? "unknown"
                     let items = last["itemCount"]?.intValue ?? 0
-                    let elapsed = last["elapsedMs"]?.intValue ?? 0
-                    detail += "; last=\(outcome) items=\(items) elapsed=\(elapsed)ms"
+                    detail += "; last=\(outcome) items=\(items)"
                     if ["empty", "timedOut", "failed", "permissionDenied"].contains(outcome) {
                         status = "warn"
                     }
+                }
+                if let load = panel["lastLoad"],
+                   let summary = FoldedPanelDoctorSummary.lastLoadDetail(load) {
+                    detail += "; \(summary)"
+                }
+                if let hold = FoldedPanelDoctorSummary.surfaceHoldDetail(panel) {
+                    detail += "; \(hold)"
+                    if panel["surfaceHold"]?.stringValue == "pendingUnproven" {
+                        // The app cannot clear this by itself: the state exists
+                        // because closure is unproven. Name it as a warning so
+                        // doctor never reports a clean panel while the bar is
+                        // being held expanded for safety.
+                        status = "warn"
+                    }
+                }
+                if let present = panel["lastPresent"], !present.isNull {
+                    let stage = present["stage"]?.stringValue ?? "unknown"
+                    let outcome = present["outcome"]?.stringValue ?? "unknown"
+                    let code = present["code"]?.stringValue
+                    var summary = "\(stage)/\(outcome)"
+                    if let code { summary += "/\(code)" }
+                    if let width = present["panelWidth"]?.doubleValue,
+                       let height = present["panelHeight"]?.doubleValue {
+                        summary += " \(Int(width.rounded()))x\(Int(height.rounded()))"
+                    }
+                    detail += "; lastPresent=\(summary)"
+                    if outcome == "unavailable" { status = "warn" }
+                } else {
+                    detail += "; no attempt yet"
+                }
+                if panel["windowVisible"]?.boolValue == true {
+                    detail += "; window=visible"
+                }
+                if let close = panel["lastCloseReason"]?.stringValue {
+                    detail += "; lastClose=\(close)"
                 }
             }
             add("panel", status, detail)

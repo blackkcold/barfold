@@ -37,9 +37,51 @@ struct NotchPanelGridLayout: Equatable {
     static let maxWidth: CGFloat = 640
     /// Keeps the panel a compact menu-like block instead of one very wide strip.
     static let maxColumns: Int = 10
+    /// Four rows (up to 40 icons at 10 columns) is the most a shelf may show
+    /// before it stops growing and reports the rest as "not shown". Without
+    /// this cap the row count was derived from the whole screen height and a
+    /// large hidden list could produce a strip hundreds of points tall.
+    static let maxRows: Int = 4
+    /// Independent ceiling even if a future cell/metric change raises maxRows.
+    static let maxPanelHeight: CGFloat = 420
+    /// Extra clearance above the 12pt edge inset so the panel never reads as
+    /// touching the bottom of the display.
+    static let bottomSlack: CGFloat = 24
     static let minimumPanelWidth: CGFloat = 160
     /// Extra room for the "not enough space" explanation when no cell fits.
     static let shortageMessageHeight: CGFloat = 58
+
+    /// Compact heights for states that have no icon grid. They replace the old
+    /// universal 190pt fallback: the loading strip is just the status block,
+    /// and states with a message/action keep room for two wrapped lines and a
+    /// button without matching the height of a four-row grid.
+    enum StatusKind: Equatable {
+        case loading
+        case message
+        case needsSnapshot
+        case permission
+    }
+
+    static let statusWidth: CGFloat = 360
+    static let statusLoadingHeight: CGFloat = 76
+    static let statusMessageHeight: CGFloat = 148
+
+    static func statusSize(for kind: StatusKind) -> CGSize {
+        let height: CGFloat
+        switch kind {
+        case .loading:
+            height = statusLoadingHeight
+        case .message, .needsSnapshot, .permission:
+            height = statusMessageHeight
+        }
+        return CGSize(width: statusWidth, height: height)
+    }
+
+    /// The tallest the panel may become: the explicit compact ceiling, and at
+    /// least `bottomSlack` shorter than the space the screen offers.
+    private static func heightBudget(_ available: CGSize) -> CGFloat {
+        max(0, min(maxPanelHeight, available.height - bottomSlack))
+    }
 
     static func make(itemCount: Int, available: CGSize) -> Result {
         let width = min(maxWidth, max(0, available.width))
@@ -50,10 +92,12 @@ struct NotchPanelGridLayout: Equatable {
         let columns = min(maxColumns, widthColumns)
 
         let chrome = padding * 2 + infoHeight + footerHeight
-        let contentHeight = max(0, available.height - chrome)
-        let rows = contentHeight >= cell.height
+        let budget = heightBudget(available)
+        let contentHeight = max(0, budget - chrome)
+        let availableRows = contentHeight >= cell.height
             ? Int((contentHeight + spacing) / (cell.height + spacing))
             : 0
+        let rows = min(maxRows, availableRows)
 
         let capacity = max(0, columns * rows)
         let count = max(0, itemCount)
@@ -70,7 +114,7 @@ struct NotchPanelGridLayout: Equatable {
                 infoHeight: infoHeight,
                 panelSize: CGSize(
                     width: min(width, minimumPanelWidth),
-                    height: min(available.height, chrome)
+                    height: min(budget, chrome)
                 ),
                 capacity: 0,
                 hiddenCount: 0
@@ -87,7 +131,10 @@ struct NotchPanelGridLayout: Equatable {
             hiddenCount = 0
         } else {
             visibleColumns = columns
-            visibleRows = rows
+            // With zero columns there is no grid to show; the view renders the
+            // explicit "not enough space" notice instead. Keeping `rows` here
+            // would add a phantom grid height below that notice.
+            visibleRows = capacity == 0 ? 0 : rows
             hiddenCount = count - capacity
         }
 
@@ -113,7 +160,7 @@ struct NotchPanelGridLayout: Equatable {
             infoHeight: infoHeight,
             panelSize: CGSize(
                 width: min(width, max(minimumPanelWidth, desiredWidth)),
-                height: min(available.height, desiredHeight)
+                height: min(budget, desiredHeight)
             ),
             capacity: capacity,
             hiddenCount: hiddenCount

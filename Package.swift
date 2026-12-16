@@ -40,5 +40,14 @@ let package = Package(
             path: "Tests/BarFoldTests",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // The panel grid is pure geometry but lives in the app target, so this
+        // suite imports the executable module directly instead of duplicating
+        // the arithmetic in BarFoldProtocol.
+        .testTarget(
+            name: "BarFoldAppTests",
+            dependencies: ["BarFold"],
+            path: "Tests/BarFoldAppTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

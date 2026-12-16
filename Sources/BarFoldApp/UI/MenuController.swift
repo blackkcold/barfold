@@ -1,4 +1,5 @@
 import AppKit
+import BarFoldProtocol
 
 @MainActor
 final class MenuController: NSObject {
@@ -18,6 +19,18 @@ final class MenuController: NSObject {
     var onMoveNewItems: () -> Void = {}
     var onDismissNewItems: () -> Void = {}
 
+    var panelAvailable: () -> Bool = { false }
+    var panelHotkey: () -> KeyCombo? = { nil }
+    var onShowPanel: () -> Void = {}
+    var canReturnToPanel: () -> Bool = { false }
+    var onReturnToPanel: () -> Void = {}
+    var canRestoreFold: () -> Bool = { false }
+    var onRestoreFold: () -> Void = {}
+    /// True while an icon action's native surface is unproven. The persistent
+    /// menu entry is the entry that stays reachable after the shelf closes.
+    var canDeclareSurfaceClosed: () -> Bool = { false }
+    var onDeclareSurfaceClosed: () -> Void = {}
+
     /// True while the status menu is tracking. Moves re-check this before they
     /// synthesize a drag, so a menu and a drag can never overlap.
     private(set) var isMenuOpen = false
@@ -35,7 +48,7 @@ final class MenuController: NSObject {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
     }
 
-    private func buildMenu() -> NSMenu {
+    func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -61,6 +74,59 @@ final class MenuController: NSObject {
         toggle.target = self
         toggle.isEnabled = engineAvailable()
         menu.addItem(toggle)
+
+        let panelShortcut = panelHotkey().map { " (\($0.displayString))" } ?? ""
+        if canReturnToPanel() {
+            let back = NSMenuItem(
+                title: L10n.t("回到隐藏图标面板", "Return to hidden icons") + panelShortcut,
+                action: #selector(returnPanelAction),
+                keyEquivalent: ""
+            )
+            back.target = self
+            menu.addItem(back)
+        } else if panelAvailable() {
+            let show = NSMenuItem(
+                title: L10n.t("显示隐藏图标", "Show hidden icons") + panelShortcut,
+                action: #selector(showPanelAction),
+                keyEquivalent: ""
+            )
+            show.target = self
+            show.toolTip = L10n.t(
+                "折叠态浏览隐藏图标；点图标后才按需短暂展开。",
+                "Browse hidden icons while folded; clicking one briefly expands only when needed."
+            )
+            menu.addItem(show)
+        }
+        // Restore is a recovery entry, not a panel entry. It must stay
+        // reachable after the panel is disabled while a handoff is pending.
+        // While an action's native surface is unproven, this entry is the one
+        // exit that cannot disappear with the shelf window.
+        if canDeclareSurfaceClosed() {
+            let declare = NSMenuItem(
+                title: L10n.t("确认原生界面已关闭", "Confirm the native surface is closed"),
+                action: #selector(declareSurfaceClosedAction),
+                keyEquivalent: ""
+            )
+            declare.target = self
+            declare.toolTip = L10n.t(
+                "确认目标的原生菜单/弹窗已关闭：清除保护状态，恢复读取与折叠；不会重发动作，也不会自动折叠。",
+                "Confirm the target's native menu/window is closed: clears the protection state and restores reading and folding. Nothing is resent and nothing folds automatically."
+            )
+            menu.addItem(declare)
+        }
+        if canRestoreFold() {
+            let restore = NSMenuItem(
+                title: L10n.t("恢复折叠", "Restore folding"),
+                action: #selector(restoreFoldAction),
+                keyEquivalent: ""
+            )
+            restore.target = self
+            restore.toolTip = L10n.t(
+                "动作可能已发出；确认原生界面后再恢复折叠。",
+                "The action may have been sent; confirm the native surface before restoring folding."
+            )
+            menu.addItem(restore)
+        }
 
         if settings.showNewIconHint {
             let count = newItemHintCount()
@@ -165,6 +231,10 @@ final class MenuController: NSObject {
     }
 
     @objc private func toggleAction() { onToggle() }
+    @objc private func showPanelAction() { onShowPanel() }
+    @objc private func returnPanelAction() { onReturnToPanel() }
+    @objc private func restoreFoldAction() { onRestoreFold() }
+    @objc private func declareSurfaceClosedAction() { onDeclareSurfaceClosed() }
     @objc private func moveNewItems() { onMoveNewItems() }
     @objc private func dismissNewItems() { onDismissNewItems() }
     @objc private func toggleHover() { settings.hoverEnabled.toggle() }

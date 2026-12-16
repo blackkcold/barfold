@@ -57,6 +57,8 @@ struct SettingsActions {
     var engineDescription: () -> String
     var hotkeyError: () -> String?
     var setHotkey: (KeyCombo?) -> Void
+    var panelHotkeyError: () -> String?
+    var setPanelHotkey: (KeyCombo?) -> Void
     var loginItemStatus: () -> LoginItemSnapshot
     var setLoginItem: (Bool) -> Result<LoginItemSnapshot, Error>
     var openLoginItemSettings: () -> Void
@@ -414,6 +416,20 @@ struct SettingsView: View {
                     onChange: actions.setHotkey,
                     errorMessage: actions.hotkeyError()
                 )
+            }
+
+            SettingsCard(L10n.t("浮窗快捷键", "Panel shortcut"), icon: "menubar.rectangle") {
+                HotkeyRecorder(
+                    combo: settings.panelHotkey,
+                    onChange: actions.setPanelHotkey,
+                    errorMessage: actions.panelHotkeyError()
+                )
+                Text(settings.panelEnabled
+                     ? L10n.t("默认未设置；在任意位置打开折叠态隐藏图标面板。折叠态悬停、点击箭头或折叠快捷键展开时也会自动显示。与折叠快捷键冲突会明确提示。", "Unset by default; opens the folded hidden-icon shelf from anywhere. Hovering, clicking the arrow or the fold shortcut also shows it automatically. Conflicts with the fold shortcut are explained.")
+                     : L10n.t("先在「菜单栏」页开启面板，快捷键才会注册。默认未设置。", "Enable the panel on the Menu Bar page first; the shortcut is not registered until then. Unset by default."))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             SettingsCard(L10n.t("折叠演示", "Fold preview"), icon: "play.rectangle") {
