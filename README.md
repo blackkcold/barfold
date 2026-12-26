@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple&logoColor=white" alt="macOS 14+">
   <img src="https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white" alt="Swift 6">
   <img src="https://img.shields.io/badge/core%20permissions-zero-2ea44f" alt="Core: zero permissions">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-blue" alt="MITNC-1.0"></a>
   <a href="https://github.com/blackkcold/barfold/stargazers"><img src="https://img.shields.io/github/stars/blackkcold/barfold?style=social" alt="Stars"></a>
 </p>
 
@@ -139,4 +139,6 @@ scripts/signing-check.sh --adhoc
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE) (`LicenseRef-MITNC-1.0`) applies to original BarFold material that its copyright holder may relicense. It is an MIT-style source-available license excluding Anthropic, not an OSI-approved open-source license. Prior copies and published releases obtained under MIT retain their existing grants. Sparkle and any other third-party dependencies and reference materials remain under their own licenses.
+
+自有且有权重新授权的源码采用 MITNC-1.0 源码公开许可（排除 Anthropic），非 OSI 认可的开源许可证；此前按 MIT 发布的副本与旧版本授权不变，第三方依赖、参考材料仍适用各自许可证。
