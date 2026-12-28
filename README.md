@@ -5,8 +5,8 @@
 <h1 align="center">BarFold</h1>
 
 <p align="center">
-  零权限的 macOS 菜单栏折叠工具。<br>
-  <sub>A zero-permission menu bar folding utility for macOS.</sub>
+  隐藏和展开 macOS 菜单栏图标，核心折叠零权限。<br>
+  <sub>Mac menu bar icon hider and organizer — no Accessibility permission needed for core folding.</sub>
 </p>
 
 <p align="center">
@@ -19,12 +19,24 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/blackkcold/barfold/releases/latest">下载 / Download for Apple Silicon</a> · <a href="#安装">安装 / Install</a> · <a href="#cli">CLI / Agent</a>
+</p>
+
+<p align="center">
   <img src="docs/images/onboarding.png" width="560" alt="BarFold 首启引导">
 </p>
 
 ## 它做什么
 
 BarFold 在菜单栏放一根分隔符和一个箭头。收起时把分隔符撑到屏幕外，左侧图标被推出可视区；展开时恢复。折叠、悬停、热键、登录启动全程不申请辅助功能、屏幕录制、输入监控或通知权限。只有可选的「菜单栏图标管理」和「刘海下方面板」会在你主动开启时请求辅助功能。
+
+## 使用场景 / Use cases
+
+- **菜单栏拥挤：** 点击箭头、悬停或热键收起/展开图标；需要时再显示，不需要授予核心折叠辅助功能、屏幕录制或输入监控权限。
+- **MacBook 刘海与多显示器：** 可选刘海下方隐藏图标面板与拖拽换组需要辅助功能，默认不主动请求；受限图标会明确标注。
+- **脚本与 Agent：** 本地 CLI 提供 JSON 状态、折叠切换与诊断；已有应用打开时可从 [CLI](#cli) 先读状态，再按需要操作。无公网 TCP 服务。
+
+Hide menu bar icons on demand with a click, hover or hotkey. Optional notch-panel browsing and icon reordering require Accessibility permission. The [local JSON CLI](#cli) can read status (`status --json`) without changing the layout. Requires macOS 14+; the distributed build is Apple Silicon (`arm64`). Core folding is not supported on macOS 27+.
 
 ## 功能
 
@@ -52,7 +64,7 @@ BarFold 在菜单栏放一根分隔符和一个箭头。收起时把分隔符撑
 
 ## 安装
 
-从 [Releases](https://github.com/blackkcold/barfold/releases) 下载 `BarFold-<version>.zip`，解压后把 `BarFold.app` 拖到 `/Applications`。
+从 [最新正式发布 / Latest stable release](https://github.com/blackkcold/barfold/releases/latest) 下载 `BarFold-<version>.zip`，解压后把 `BarFold.app` 拖到 `/Applications`。
 
 首次打开需要右键 → 打开（或“仍要打开”）：BarFold 使用固定自签身份分发，未做 Apple 公证。
 
@@ -88,7 +100,7 @@ barfold settings get --json
 
 `settings get --json` 读取设置。`settings set panelSyntheticRightClickEnabled=true` 可显式开启面板右键中继（默认关闭），但不会让 CLI 获得代发鼠标事件的能力。
 
-CLI 位于 `BarFold.app/Contents/Helpers/barfold`。退出码：`0` 成功、`2` 用法、`3` 未运行、`4` 应用错误、`5` 超时。
+CLI 位于 `BarFold.app/Contents/Helpers/barfold`。如果已将应用拖入 `/Applications` 并启动，可直接运行 `"/Applications/BarFold.app/Contents/Helpers/barfold" status --json` 做只读验证。退出码：`0` 成功、`2` 用法、`3` 未运行、`4` 应用错误、`5` 超时。
 
 `--timeout` 接受正数毫秒值。`wait` 同时检查折叠状态和 `layoutSettled`；`wait`、`panel activate`、`items move` 和 `items undo` 的首次请求和后续轮询共用时限。超时只表示 CLI 停止等待，不会撤销已经发出的操作，请勿自动重发。`panel activate` 的 `sent` / `maybeSent` 不是菜单已打开的证明。
 
